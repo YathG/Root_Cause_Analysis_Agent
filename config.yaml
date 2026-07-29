@@ -45,4 +45,4 @@ databricks:
 # LLM Config for RCA Agent
 llm:
   base_url: "https://openrouter.ai/api/v1"
-  model: "tencent/hy3:free"
+  model: "poolside/laguna-xs-2.1:free"
