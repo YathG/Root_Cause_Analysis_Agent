@@ -65,6 +65,12 @@ def load_silver_products(spark: SparkSession, source_tables: list, target_table:
 
 def load_silver_customers(spark: SparkSession, source_tables: list, target_table: str):
     df_bronze = spark.read.table(source_tables[0])
+#    df_bronze = df_bronze.select(
+#    "customer_id",
+#    "phone",
+#    "customer_name"    # doesn't exist
+#    )
+
     row_count = df_bronze.count()
     column_count = len(df_bronze.columns)
     print(f"[Customers] Rows: {row_count}, Columns: {column_count}")
