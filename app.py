@@ -51,19 +51,30 @@ st.markdown(
         color: #0F172A !important;
     }
     
-    /* Hide Streamlit Header Chrome */
-    #MainMenu, footer, header[data-testid="stHeader"] { visibility: hidden; display: none; }
+    /* Hide Streamlit Footer & MainMenu, but keep Header transparent so mobile toggle button is visible */
+    #MainMenu, footer { visibility: hidden; display: none; }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+        z-index: 99999 !important;
+    }
+    header[data-testid="stHeader"] button,
+    div[data-testid="stSidebarHeader"] button,
+    button[data-testid="stHeaderCollapseButton"] {
+        visibility: visible !important;
+        display: inline-flex !important;
+        color: #0F172A !important;
+    }
     
     /* Remove excessive top whitespace from main block container */
     .block-container, div[data-testid="stAppViewBlockContainer"] {
-        padding-top: 1.2rem !important;
+        padding-top: 2rem !important;
         padding-bottom: 2rem !important;
-        padding-left: 2rem !important;
-        padding-right: 2rem !important;
+        padding-left: 1.5rem !important;
+        padding-right: 1.5rem !important;
         max-width: 95% !important;
     }
 
-    /* Complete removal of top whitespace in Streamlit Sidebar */
+    /* Streamlit Sidebar mobile responsiveness */
     section[data-testid="stSidebar"] {
         padding-top: 0px !important;
     }
@@ -72,12 +83,8 @@ st.markdown(
     }
     div[data-testid="stSidebarUserContent"],
     div[data-testid="stSidebarContent"] {
-        padding-top: 36px !important;
+        padding-top: 10px !important;
         margin-top: 0px !important;
-    }
-    div[data-testid="stSidebarHeader"] {
-        display: none !important;
-        height: 0px !important;
     }
     section[data-testid="stSidebar"] .element-container:first-child,
     section[data-testid="stSidebar"] [data-testid="stVerticalBlock"]:first-child,
