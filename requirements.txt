@@ -1,3 +1,7 @@
+# Web Dashboard
+streamlit>=1.30.0
+plotly>=5.18.0
+
 # Core dependencies for RCA Agent and PySpark pipelines
 pyspark>=3.3.0
 langgraph>=0.0.1
@@ -7,5 +11,5 @@ openai>=1.0.0
 pyyaml>=6.0
 python-dotenv>=1.0.0
 
-# Development and testing
+# Testing
 pytest>=7.0.0
