@@ -632,15 +632,21 @@ def resolve_and_delete_incident(stage_run_id=None, artifact_id=None, pipeline_na
                             log_data = json.load(f)
                         
                         match = False
-                        # 1. Match by stage_run_id
-                        if stage_run_id and log_data.get("stage_run_id") == stage_run_id:
+                        # 1. Exact match by (stage_run_id, artifact_id) when both are available
+                        if stage_run_id and artifact_id:
+                            if log_data.get("stage_run_id") == stage_run_id and log_data.get("artifact_id") == artifact_id:
+                                match = True
+                        # 2. Match by artifact_id alone (when stage_run_id is missing)
+                        elif artifact_id and log_data.get("artifact_id") == artifact_id:
+                            if log_data.get("status") == "FAILED" or log_data.get("event_type") == "anomaly":
+                                match = True
+                        # 3. Match by stage_run_id alone (when artifact_id is missing)
+                        elif stage_run_id and log_data.get("stage_run_id") == stage_run_id:
                             match = True
-                        # 2. Match by artifact_id (if failure/anomaly)
-                        elif artifact_id and artifact_id != "Table" and log_data.get("artifact_id") == artifact_id and (log_data.get("status") == "FAILED" or log_data.get("event_type") == "anomaly"):
-                            match = True
-                        # 3. Fallback match by pipeline_name (if failure/anomaly)
-                        elif pipeline_name and log_data.get("pipeline_name") == pipeline_name and (log_data.get("status") == "FAILED" or log_data.get("event_type") == "anomaly"):
-                            match = True
+                        # 4. Fallback match by pipeline_name (only when no IDs are provided)
+                        elif not stage_run_id and not artifact_id and pipeline_name and log_data.get("pipeline_name") == pipeline_name:
+                            if log_data.get("status") == "FAILED" or log_data.get("event_type") == "anomaly":
+                                match = True
                             
                         if match:
                             os.remove(fpath)
@@ -871,70 +877,158 @@ def render_incidents_page():
     exec_logs = telemetry_data.get("execution", [])
     anom_logs = telemetry_data.get("anomalies", [])
 
-    # Dynamic Incident Builder (Filter strictly for FAILED runs and ANOMALIES, deduplicated by stage_run_id)
+    # Dynamic Incident Builder (Filter strictly for FAILED runs and ANOMALIES)
     def get_dynamic_incidents(telemetry):
         e_logs = telemetry.get("execution", [])
         a_logs = telemetry.get("anomalies", [])
+        l_logs = telemetry.get("lineage", [])
         inc_list = []
-        seen_run_ids = set()
-        
-        # 1. Parse ONLY FAILED execution logs (Execution Failures take priority)
+        seen_failures = set()
+        seen_anomalies = set()
+
+        # Build lookup from lineage logs so Target Table shows real table names instead of UUIDs
+        lineage_by_pair = {}
+        lineage_by_artifact = {}
+        for l_entry in l_logs:
+            dt = l_entry.get("downstream_table")
+            if not dt:
+                continue
+            s_id = l_entry.get("stage_run_id")
+            a_id = l_entry.get("artifact_id")
+            if s_id and a_id:
+                lineage_by_pair[(s_id, a_id)] = dt
+            if a_id:
+                lineage_by_artifact[a_id] = dt
+
+        def resolve_table_name(s_run_id, art_id, pipe_name, stage_name):
+            tbl = lineage_by_pair.get((s_run_id, art_id)) or lineage_by_artifact.get(art_id)
+            if tbl:
+                return tbl
+            if pipe_name:
+                cleaned = pipe_name.replace("_pipeline", "")
+                for prefix in ("bronze_", "silver_", "gold_"):
+                    if cleaned.startswith(prefix):
+                        return f"{prefix[:-1]}.{cleaned[len(prefix):]}"
+                return cleaned
+            return f"{stage_name.lower()}.unknown" if stage_name else "unknown"
+
+        # 1. Parse FAILED execution logs (Execution Failures take priority)
         failed_runs = [e for e in e_logs if e.get("status") == "FAILED"]
         for i, e in enumerate(failed_runs):
             s_run_id = e.get("stage_run_id")
-            if s_run_id:
-                seen_run_ids.add(s_run_id)
+            art_id = e.get("artifact_id")
+            dedup_key = (s_run_id, art_id)
+            if s_run_id and art_id:
+                if dedup_key in seen_failures:
+                    continue
+                seen_failures.add(dedup_key)
             pipe = e.get("pipeline_name", "PySpark Pipeline")
-            stage = e.get("stage_name", "Stage").capitalize()
-            art = e.get("artifact_id", f"{pipe}.{stage.lower()}")
+            stage_raw = e.get("stage_name", "stage")
+            stage = stage_raw.capitalize()
+            tbl = resolve_table_name(s_run_id, art_id, pipe, stage_raw)
             inc_list.append({
                 "id": f"INC-10{80 + i}",
                 "title": f"{pipe} Execution Failure ({stage} Stage)",
                 "pipeline": pipe,
                 "stage": f"{stage} Stage",
-                "table": art,
+                "table": tbl,
                 "severity": "High",
                 "status": "Open",
-                "stage_run_id": s_run_id
+                "stage_run_id": s_run_id,
+                "artifact_id": art_id
             })
-            
-        # 2. Parse ONLY distinct Anomaly Quarantine logs (if not already captured as execution failure)
+
+        # 2. Parse distinct Anomaly logs (skip redundant PIPELINE_FAILURE entries)
         anom_idx = 0
         for a in a_logs:
             s_run_id = a.get("stage_run_id")
-            anom_type = a.get("anomaly_type", "Quarantine Warning")
-            
-            # Skip if this run already produced a failure ticket, or if anomaly_type is redundant PIPELINE_FAILURE
-            if (s_run_id and s_run_id in seen_run_ids) or anom_type == "PIPELINE_FAILURE":
+            art_id = a.get("artifact_id")
+            anom_type = a.get("anomaly_type", "Data Quality Anomaly")
+
+            if anom_type == "PIPELINE_FAILURE" or (s_run_id and art_id and (s_run_id, art_id) in seen_failures):
                 continue
-                
-            tbl = a.get("table_name", "Table")
-            q_cnt = a.get("quarantine_count", 0)
-            pipe = "ecommerce_facts" if "fact" in str(tbl) else "ecommerce_dimensions"
+
+            details = a.get("details") or {}
+            col_name = details.get("metric_column") or details.get("column_name")
+            if isinstance(details.get("primary_key"), list):
+                pk_label = ", ".join(details["primary_key"])
+            else:
+                pk_label = details.get("primary_key")
+            target_field = col_name or pk_label
+
+            dedup_key = (s_run_id, art_id, anom_type, target_field)
+            if dedup_key in seen_anomalies:
+                continue
+            seen_anomalies.add(dedup_key)
+
+            pipe = a.get("pipeline_name")
+            stage_raw = a.get("stage_name", "stage")
+            stage = stage_raw.capitalize()
+            tbl = a.get("table_name") or resolve_table_name(s_run_id, art_id, pipe, stage_raw)
+            if not pipe:
+                pipe = "ecommerce_facts" if "fact" in str(tbl) or "order_items" in str(tbl) else "ecommerce_dimensions"
+
+            failed_rows = details.get("failed_rows")
+            dup_count = details.get("duplicate_count")
+            if failed_rows is not None:
+                affected_rows = failed_rows
+                count_text = f"{failed_rows:,} failed rows"
+            elif dup_count is not None:
+                affected_rows = dup_count
+                count_text = f"{dup_count:,} duplicate keys"
+            elif a.get("quarantine_count"):
+                affected_rows = a["quarantine_count"]
+                count_text = f"{affected_rows:,} rows quarantined"
+            else:
+                affected_rows = 0
+                count_text = ""
+
+            if target_field and count_text:
+                title = f"{anom_type} on {target_field} ({count_text})"
+            elif target_field:
+                title = f"{anom_type} on {target_field}"
+            elif count_text:
+                title = f"{anom_type} ({count_text})"
+            else:
+                title = anom_type
+
+            is_high = affected_rows > 0 or anom_type in ("EMPTY_DATASET", "EMPTY_GOLD_DATASET")
             inc_list.append({
                 "id": f"INC-10{24 + anom_idx}",
-                "title": f"{anom_type} ({q_cnt} rows quarantined)",
+                "title": title,
                 "pipeline": pipe,
-                "stage": "Silver Stage",
+                "stage": f"{stage} Stage",
                 "table": tbl,
-                "severity": "High" if q_cnt > 0 else "Medium",
+                "severity": "High" if is_high else "Medium",
                 "status": "Investigating",
-                "stage_run_id": s_run_id
+                "stage_run_id": s_run_id,
+                "artifact_id": art_id
             })
             anom_idx += 1
-            if s_run_id:
-                seen_run_ids.add(s_run_id)
-            
+
         return inc_list
 
     incidents = get_dynamic_incidents(telemetry_data)
     active_cnt = len([x for x in incidents if x["status"] != "Resolved"])
 
+    # Compute dynamic System Health from execution success rate and active anomalies
+    total_exec = len(exec_logs)
+    failed_exec_cnt = len([e for e in exec_logs if e.get("status") == "FAILED"])
+    non_failure_anom_cnt = len([a for a in anom_logs if a.get("anomaly_type") != "PIPELINE_FAILURE"])
+    if total_exec > 0:
+        base_health = round(((total_exec - failed_exec_cnt) / total_exec) * 100)
+        health_pct = max(0, base_health - min(50, non_failure_anom_cnt * 5))
+    elif active_cnt > 0:
+        health_pct = max(0, 100 - active_cnt * 15)
+    else:
+        health_pct = 100
+    health_color = "#10B981" if health_pct >= 90 else ("#F59E0B" if health_pct >= 70 else "#EF4444")
+
     m1, m2, m3, m4 = st.columns(4)
     m1.markdown(f'<div class="stat-box"><div class="stat-label">Execution Events</div><div class="stat-value">{len(exec_logs)}</div></div>', unsafe_allow_html=True)
     m2.markdown(f'<div class="stat-box"><div class="stat-label">Anomalies Detected</div><div class="stat-value">{len(anom_logs)}</div></div>', unsafe_allow_html=True)
     m3.markdown(f'<div class="stat-box"><div class="stat-label">Active Incidents</div><div class="stat-value">{active_cnt}</div></div>', unsafe_allow_html=True)
-    m4.markdown('<div class="stat-box"><div class="stat-label">System Health</div><div class="stat-value" style="color:#10B981;">100%</div></div>', unsafe_allow_html=True)
+    m4.markdown(f'<div class="stat-box"><div class="stat-label">System Health</div><div class="stat-value" style="color:{health_color};">{health_pct}%</div></div>', unsafe_allow_html=True)
 
     st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
 
@@ -948,7 +1042,7 @@ def render_incidents_page():
                 for item in incidents:
                     total_deleted += resolve_and_delete_incident(
                         stage_run_id=item.get("stage_run_id"),
-                        artifact_id=item.get("table"),
+                        artifact_id=item.get("artifact_id"),
                         pipeline_name=item.get("pipeline")
                     )
                 st.toast(f"All active incidents resolved! Purged {total_deleted} telemetry log files.")
@@ -957,7 +1051,8 @@ def render_incidents_page():
     if not incidents:
         st.info("✔ **System Healthy**: No active pipeline failures or quarantined anomaly records found in `./RCA_Logging_Artifacts/logs/`.")
     else:
-        c_hdr = st.columns([0.8, 2.2, 1.3, 1.4, 0.8, 1.0, 1.8])
+        col_weights = [0.75, 2.1, 1.3, 1.25, 0.7, 0.9, 2.3]
+        c_hdr = st.columns(col_weights)
         c_hdr[0].markdown("**ID**")
         c_hdr[1].markdown("**Incident Description**")
         c_hdr[2].markdown("**Pipeline**")
@@ -969,7 +1064,7 @@ def render_incidents_page():
         st.markdown("<hr style='margin:4px 0px 10px 0px;'>", unsafe_allow_html=True)
 
         for item in incidents:
-            cols = st.columns([0.8, 2.2, 1.3, 1.4, 0.8, 1.0, 1.8])
+            cols = st.columns(col_weights)
             cols[0].write(item["id"])
             cols[1].markdown(f"**{item['title']}**")
             cols[2].caption(item["pipeline"])
@@ -978,18 +1073,23 @@ def render_incidents_page():
             sev_tag = "tag-failed" if item["severity"] == "High" else "tag-warning"
             cols[4].markdown(f'<span class="status-tag {sev_tag}">{item["severity"]}</span>', unsafe_allow_html=True)
             
-            st_tag = "tag-warning" if item["status"] == "Investigating" else "tag-success"
+            if item["status"] == "Open":
+                st_tag = "tag-failed"
+            elif item["status"] == "Investigating":
+                st_tag = "tag-warning"
+            else:
+                st_tag = "tag-success"
             cols[5].markdown(f'<span class="status-tag {st_tag}">{item["status"]}</span>', unsafe_allow_html=True)
             
-            b1, b2 = cols[6].columns(2)
-            if b1.button("🔍 RCA", key=f"inc_inv_{item['id']}", help="Investigate with LangGraph Agent"):
+            b1, b2 = cols[6].columns([0.95, 1.25])
+            if b1.button("🔍 RCA", key=f"inc_inv_{item['id']}", help="Investigate with LangGraph Agent", use_container_width=True):
                 st.session_state["selected_incident"] = item
                 st.session_state["current_page"] = "Investigation"
                 st.rerun()
-            if b2.button("✅ Resolve", key=f"inc_res_{item['id']}", help="Resolve incident & purge backend JSON logs"):
+            if b2.button("✅ Resolve", key=f"inc_res_{item['id']}", help="Resolve incident & purge backend JSON logs", use_container_width=True):
                 cnt = resolve_and_delete_incident(
                     stage_run_id=item.get("stage_run_id"),
-                    artifact_id=item.get("table"),
+                    artifact_id=item.get("artifact_id"),
                     pipeline_name=item.get("pipeline")
                 )
                 st.toast(f"Incident {item['id']} resolved! Purged {cnt} backend log file(s).")

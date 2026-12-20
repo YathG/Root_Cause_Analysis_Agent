@@ -37,7 +37,7 @@ def load_silver_products(spark: SparkSession, source_tables: list, target_table:
 
     df_silver = df_bronze.withColumn(
         "weight_grams",
-        -F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())    #Negative weight 
+        F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())
     )
     df_silver = df_silver.withColumn(
         "length_cm",
