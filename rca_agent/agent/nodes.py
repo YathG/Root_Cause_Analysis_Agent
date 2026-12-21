@@ -244,7 +244,13 @@ def move_upstream(state: dict) -> dict:
     }
 
 def route(state: dict) -> str:
-    # Router node function for conditional edges
-    if state["continue_search"]:
+    # Router node function for conditional edges after investigate
+    if state.get("continue_search"):
         return "move_upstream"
+    return "__end__"
+
+def route_after_move(state: dict) -> str:
+    # Router node function for conditional edges after move_upstream
+    if state.get("continue_search"):
+        return "investigate"
     return "__end__"

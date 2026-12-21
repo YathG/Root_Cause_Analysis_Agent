@@ -1,6 +1,6 @@
 from langgraph.graph import StateGraph, END
 from rca_agent.agent.state import PipelineState
-from rca_agent.agent.nodes import find_incident, investigate, move_upstream, route
+from rca_agent.agent.nodes import find_incident, investigate, move_upstream, route, route_after_move
 
 def build_graph() -> StateGraph:
     """
@@ -29,8 +29,15 @@ def build_graph() -> StateGraph:
         }
     )
     
-    # Edge back to investigate after shifting upstream
-    builder.add_edge("move_upstream", "investigate")
+    # Conditional edge back to investigate only if an upstream stage was found
+    builder.add_conditional_edges(
+        "move_upstream",
+        route_after_move,
+        {
+            "investigate": "investigate",
+            "__end__": END
+        }
+    )
 
     # Compile the graph
     return builder.compile()
