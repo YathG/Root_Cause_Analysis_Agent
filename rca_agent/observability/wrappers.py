@@ -1,3 +1,5 @@
+import inspect
+import os
 import time
 import traceback
 import uuid
@@ -12,6 +14,20 @@ from rca_agent.observability.telemetry import (
     log_anomaly_event,
     quarantine_record
 )
+
+def _get_source_file(pipeline_func) -> str | None:
+    """Returns a repo-relative (or absolute fallback) POSIX path for pipeline_func."""
+    try:
+        path = inspect.getsourcefile(pipeline_func)
+        if not path:
+            return None
+        abs_path = os.path.abspath(path)
+        cwd = os.path.abspath(os.getcwd())
+        if os.path.commonpath([abs_path, cwd]) == cwd:
+            return os.path.relpath(abs_path, cwd).replace("\\", "/")
+        return abs_path.replace("\\", "/")
+    except Exception:
+        return None
 
 def run_bronze_pipeline_with_observability(
     batch_id: str,
@@ -29,6 +45,7 @@ def run_bronze_pipeline_with_observability(
         spark = get_spark_session()
 
     artifact_id = str(uuid.uuid4())
+    source_file = _get_source_file(pipeline_func)
     start_time = time.time()
 
     try:
@@ -149,7 +166,8 @@ def run_bronze_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=[source_path],
             downstream_table=target_table,
-            operation="raw_to_bronze_load"
+            operation="raw_to_bronze_load",
+            source_file=source_file
         )
 
         # ====================================================
@@ -165,7 +183,8 @@ def run_bronze_pipeline_with_observability(
             status="SUCCESS",
             execution_time=execution_time,
             row_count=row_count,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         return df
@@ -196,7 +215,8 @@ def run_bronze_pipeline_with_observability(
             status="FAILED",
             execution_time=execution_time,
             row_count=0,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         # Lineage Logging
@@ -206,7 +226,8 @@ def run_bronze_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=[source_path],
             downstream_table=target_table,
-            operation="raw_to_bronze_load"
+            operation="raw_to_bronze_load",
+            source_file=source_file
         )
 
         raise e
@@ -226,6 +247,7 @@ def run_silver_pipeline_with_observability(
         spark = get_spark_session()
 
     artifact_id = str(uuid.uuid4())
+    source_file = _get_source_file(pipeline_func)
     start_time = time.time()
 
     try:
@@ -328,7 +350,8 @@ def run_silver_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=source_tables,
             downstream_table=target_table,
-            operation="bronze_to_silver_transformation"
+            operation="bronze_to_silver_transformation",
+            source_file=source_file
         )
 
         # ====================================================
@@ -344,7 +367,8 @@ def run_silver_pipeline_with_observability(
             status="SUCCESS",
             execution_time=execution_time,
             row_count=row_count,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         return df
@@ -375,7 +399,8 @@ def run_silver_pipeline_with_observability(
             status="FAILED",
             execution_time=execution_time,
             row_count=0,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         # Lineage Logging
@@ -385,7 +410,8 @@ def run_silver_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=source_tables,
             downstream_table=target_table,
-            operation="bronze_to_silver_transformation"
+            operation="bronze_to_silver_transformation",
+            source_file=source_file
         )
 
         raise e
@@ -405,6 +431,7 @@ def run_gold_pipeline_with_observability(
         spark = get_spark_session()
 
     artifact_id = str(uuid.uuid4())
+    source_file = _get_source_file(pipeline_func)
     start_time = time.time()
 
     try:
@@ -496,7 +523,8 @@ def run_gold_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=source_tables,
             downstream_table=target_table,
-            operation="silver_to_gold_aggregation"
+            operation="silver_to_gold_aggregation",
+            source_file=source_file
         )
 
         # ====================================================
@@ -512,7 +540,8 @@ def run_gold_pipeline_with_observability(
             status="SUCCESS",
             execution_time=execution_time,
             row_count=row_count,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         return df
@@ -543,7 +572,8 @@ def run_gold_pipeline_with_observability(
             status="FAILED",
             execution_time=execution_time,
             row_count=0,
-            retry_count=0
+            retry_count=0,
+            source_file=source_file
         )
 
         # Lineage Logging
@@ -553,7 +583,8 @@ def run_gold_pipeline_with_observability(
             artifact_id=artifact_id,
             upstream_tables=source_tables,
             downstream_table=target_table,
-            operation="silver_to_gold_aggregation"
+            operation="silver_to_gold_aggregation",
+            source_file=source_file
         )
 
         raise e

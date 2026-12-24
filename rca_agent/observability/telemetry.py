@@ -32,7 +32,8 @@ def log_execution_event(
     status,
     execution_time,
     row_count=None,
-    retry_count=0
+    retry_count=0,
+    source_file=None
 ):
     event = {
         "batch_id": batch_id,
@@ -45,7 +46,8 @@ def log_execution_event(
         "status": status,
         "execution_time_sec": execution_time,
         "row_count": row_count,
-        "retry_count": retry_count
+        "retry_count": retry_count,
+        "source_file": source_file
     }
     write_json_event("logs/execution", event)
 
@@ -109,7 +111,8 @@ def log_lineage_event(
     artifact_id,
     upstream_tables,
     downstream_table,
-    operation
+    operation,
+    source_file=None
 ):
     event = {
         "batch_id": batch_id,
@@ -119,7 +122,8 @@ def log_lineage_event(
         "timestamp": str(datetime.now()),
         "upstream_tables": upstream_tables,
         "downstream_table": downstream_table,
-        "operation": operation
+        "operation": operation,
+        "source_file": source_file
     }
     write_json_event("logs/lineage", event)
 
