@@ -106,6 +106,10 @@ class Settings:
         return self.environment == "databricks"
 
     @property
+    def is_fabric(self) -> bool:
+        return self.environment == "fabric"
+
+    @property
     def logs_base_path(self) -> str:
         # Allow env override
         env_val = os.environ.get("RCA_LOGS_BASE_PATH")
@@ -115,25 +119,24 @@ class Settings:
         if self.is_local:
             local_cfg = self.config_data.get("local", {})
             return local_cfg.get("logs_dir", "./data/RCA_Logging_Artifacts").replace("\\", "/")
+        elif self.is_fabric:
+            fabric_cfg = self.config_data.get("fabric", {})
+            return fabric_cfg.get("logs_base_path", "").replace("\\", "/")
         else:
             db_cfg = self.config_data.get("databricks", {})
-            # Try to resolve user email/workspace dynamically if base path contains gandhi...
-            base_path = db_cfg.get("logs_base_path", "/tmp/RCA_Logging_Artifacts")
-            # If we are in Databricks and can get username/email
-            if "gandhi.yatharth@gmail.com" in base_path:
-                try:
-                    # In Databricks, we can fetch username
-                    import sys
-                    if "py4j" in sys.modules or "pyspark" in sys.modules:
-                        from pyspark.sql import SparkSession
-                        spark = SparkSession.getActiveSession()
-                        if spark:
-                            # Try to get context
-                            username = spark.conf.get("spark.databricks.workspaceUrl", None) # or get via dbutils
-                            # For safety, keep user configuration or fallback to /tmp
-                except Exception:
-                    pass
-            return base_path.replace("\\", "/")
+            return db_cfg.get("logs_base_path", "/Volumes/ecommerce/source_data/RCA_Logging_Artifacts").replace("\\", "/")
+
+    @property
+    def databricks_host(self) -> str:
+        return os.environ.get("DATABRICKS_HOST", "")
+
+    @property
+    def databricks_token(self) -> str:
+        return os.environ.get("DATABRICKS_TOKEN", "")
+
+    @property
+    def databricks_job_id(self) -> str:
+        return os.environ.get("DATABRICKS_JOB_ID", "")
 
     @property
     def openrouter_api_key(self) -> str:
@@ -160,6 +163,14 @@ class Settings:
     def llm_model(self) -> str:
         llm_cfg = self.config_data.get("llm", {})
         return llm_cfg.get("model", "poolside/laguna-xs.2:free")
+
+    @property
+    def llm_mock_mode(self) -> bool:
+        env_val = os.environ.get("RCA_MOCK_MODE")
+        if env_val is not None:
+            return env_val.strip().lower() in ("1", "true", "yes", "on")
+        llm_cfg = self.config_data.get("llm", {})
+        return bool(llm_cfg.get("mock_mode", False))
 
     def get_raw_path(self, dataset_name: str) -> str:
         if self.is_local:

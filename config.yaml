@@ -1,6 +1,6 @@
 # Global Configuration for RCA Agent Project
 
-# Current environment profile: 'local' or 'databricks'
+# Current environment profile: 'local', 'databricks', or 'fabric' (planned)
 environment: local
 
 # Local execution settings
@@ -39,10 +39,17 @@ local:
 # Databricks execution settings
 databricks:
   catalog: "ecommerce"
-  logs_base_path: "/Workspace/Users/gandhi.yatharth@gmail.com/RCA_Logging_Artifacts" # fallback, but dynamically resolved in code if possible
+  logs_base_path: "/Volumes/ecommerce/source_data/RCA_Logging_Artifacts" # override via RCA_LOGS_BASE_PATH env var
   raw_volumes_path: "/Volumes/ecommerce/source_data/raw"
+
+# Microsoft Fabric execution settings (future integration placeholder)
+fabric:
+  workspace_id: ""
+  lakehouse_id: ""
+  logs_base_path: ""
 
 # LLM Config for RCA Agent
 llm:
   base_url: "https://openrouter.ai/api/v1"
   model: "~recursive/flint-latest:free"
+  mock_mode: false # set true (or RCA_MOCK_MODE=true) for offline hackathon demo mode
