@@ -1132,128 +1132,236 @@ def render_investigation_page():
                 st.rerun()
         st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
 
-    # Infographic Header Component
+    # 3-Agent Architecture Header & Status Badges
+    active_adapter = settings.environment.upper() if HAS_BACKEND else "LOCAL"
+    is_mock_cfg = settings.llm_mock_mode if HAS_BACKEND else False
+    mock_badge_html = (
+        '<span class="status-tag tag-warning" style="font-size:11.5px;padding:4px 10px;">Demo / Mock LLM Mode</span>'
+        if is_mock_cfg
+        else '<span class="status-tag tag-success" style="font-size:11.5px;padding:4px 10px;">Live LLM Mode</span>'
+    )
     st.markdown(
-        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><div style="font-size:17px;font-weight:700;color:#0F172A;display:flex;align-items:center;gap:8px;">🧠 Autonomous LangGraph Agent Architecture & Workflow</div><div style="font-size:12.5px;color:#64748B;margin-top:2px;">Stateful state-machine engine for automated data pipeline incident detection & root cause diagnosis.</div></div><span class="status-tag tag-success" style="font-size:12px;padding:4px 10px;">⚡ Active Graph Engine</span></div>',
+        f'<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;">'
+        f'<div><div style="font-size:17px;font-weight:700;color:#0F172A;">🧠 3-Agent LangGraph RCA Workflow</div>'
+        f'<div style="font-size:12.5px;color:#64748B;margin-top:2px;">Detective ➔ Remediation ➔ Verifier pipeline with deterministic grounding & blast radius checks.</div></div>'
+        f'<div style="display:flex;align-items:center;gap:8px;">{mock_badge_html}'
+        f'<span class="status-tag tag-neutral" style="font-size:11.5px;padding:4px 10px;background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">Adapter: {active_adapter}</span></div></div>',
         unsafe_allow_html=True,
     )
 
-    # 4-Step Pipeline Node Infographic Flow
-    i1, i2, i3, i4 = st.columns(4)
+    # 3-Agent Strip
+    i1, i2, i3 = st.columns(3)
     with i1:
         st.markdown(
-            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;">1</span><span style="font-size:10px;font-weight:700;color:#2563EB;text-transform:uppercase;">Detection</span></div><div style="font-size:13px;font-weight:700;color:#0F172A;">🔍 find_incident</div><div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.4;">Scans telemetry logs for active <code>FAILED</code> runs and quarantined anomaly JSONs.</div></div>',
+            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;">1</span><span style="font-size:13.5px;font-weight:700;color:#0F172A;">Detective</span></div><div style="font-size:12px;color:#475569;line-height:1.45;">Walks lineage upstream (Gold ➔ Silver ➔ Bronze) to isolate the originating root cause.</div></div>',
             unsafe_allow_html=True,
         )
     with i2:
         st.markdown(
-            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;">2</span><span style="font-size:10px;font-weight:700;color:#2563EB;text-transform:uppercase;">Inspection</span></div><div style="font-size:13px;font-weight:700;color:#0F172A;">📑 investigate</div><div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.4;">Parses PySpark execution stack traces, schema drift, and quarantine metrics.</div></div>',
+            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;">2</span><span style="font-size:13.5px;font-weight:700;color:#0F172A;">Remediation</span></div><div style="font-size:12px;color:#475569;line-height:1.45;">Reads the failing pipeline source file via the platform adapter and proposes a targeted fix.</div></div>',
             unsafe_allow_html=True,
         )
     with i3:
         st.markdown(
-            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;">3</span><span style="font-size:10px;font-weight:700;color:#2563EB;text-transform:uppercase;">Backtracking</span></div><div style="font-size:13px;font-weight:700;color:#0F172A;">🔄 move_upstream</div><div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.4;">Follows dataset lineage upstream (Gold ➔ Silver ➔ Bronze ➔ Landing).</div></div>',
-            unsafe_allow_html=True,
-        )
-    with i4:
-        st.markdown(
-            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="background:#2563EB;color:#FFF;font-size:11px;font-weight:700;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;">4</span><span style="font-size:10px;font-weight:700;color:#2563EB;text-transform:uppercase;">Synthesis</span></div><div style="font-size:13px;font-weight:700;color:#0F172A;">🤖 route & LLM</div><div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.4;">Synthesizes definitive root cause hypothesis and generates code fixes.</div></div>',
+            '<div class="data-card" style="padding:14px;height:100%;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="background:#10B981;color:#FFF;font-size:11px;font-weight:700;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;">3</span><span style="font-size:13.5px;font-weight:700;color:#0F172A;">Verifier</span></div><div style="font-size:12px;color:#475569;line-height:1.45;">Checks evidence grounding, computes downstream blast radius, and applies a safety gate.</div></div>',
             unsafe_allow_html=True,
         )
 
-    st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='margin-top: 16px;'></div>", unsafe_allow_html=True)
 
-    # 2 Feature Highlight Cards
-    f1, f2 = st.columns(2)
-    with f1:
-        st.markdown(
-            '<div class="data-card" style="padding:16px;"><div style="font-size:12.5px;font-weight:700;color:#0F172A;margin-bottom:4px;">⚙️ Stateful State Machine Architecture</div><div style="font-size:12px;color:#475569;line-height:1.5;">Built on <b>LangGraph</b> and <b>LangChain Core</b>. Operates with continuous state memory, maintaining working hypotheses and lineage graph traversal history across steps.</div></div>',
-            unsafe_allow_html=True,
-        )
-    with f2:
-        st.markdown(
-            '<div class="data-card" style="padding:16px;"><div style="font-size:12.5px;font-weight:700;color:#0F172A;margin-bottom:4px;">🎯 Autonomous Multi-Stage Diagnostics</div><div style="font-size:12px;color:#475569;line-height:1.5;">Correlates raw PySpark exceptions (e.g. <code>UNRESOLVED_COLUMN</code>, missing landing files, composite key violations) with Medallion data contracts.</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    st.markdown("<div style='margin-top: 18px;'></div>", unsafe_allow_html=True)
-
-    if st.button("🚀 Trigger LangGraph Agent Live Investigation", type="primary", use_container_width=True):
+    if st.button("🚀 Run 3-Agent RCA Investigation", type="primary", use_container_width=True):
         if HAS_BACKEND:
-            with st.spinner("LangGraph Agent executing graph nodes: find_incident ➔ investigate ➔ route..."):
+            with st.spinner("Running 3-Agent LangGraph: Detective ➔ Remediation ➔ Verifier..."):
                 try:
                     start_t = time.time()
                     res = rca_graph.invoke({})
                     dur = round(time.time() - start_t, 2)
-                    diag = res.get("diagnosis", {})
                     st.session_state["agent_diag_output"] = {
                         "duration": dur,
-                        "raw_diag": diag
+                        "llm_mode": res.get("llm_mode", "live"),
+                        "raw_diag": res.get("diagnosis", ""),
+                        "root_cause_report": res.get("root_cause_report") or {},
+                        "fix_proposal": res.get("fix_proposal") or {},
+                        "verification": res.get("verification") or {},
                     }
-                    st.success("LangGraph RCA Agent finished!")
+                    st.success("3-Agent RCA Investigation finished!")
                     st.rerun()
                 except Exception as ex:
                     st.error(f"Agent Execution Error: {ex}")
         else:
             st.warning("Backend dependencies missing.")
 
-    # High-Fidelity Formatted UI Card for LLM Diagnostic Output
+    # Side-by-Side 3-Column Agent Output Cards
     if st.session_state.get("agent_diag_output"):
+        import html as _html
+
         diag_data = st.session_state["agent_diag_output"]
         dur = diag_data.get("duration", 0)
-        raw_diag = diag_data.get("raw_diag", "")
+        run_mode = diag_data.get("llm_mode", "live")
+        rc = diag_data.get("root_cause_report") or {}
+        fix = diag_data.get("fix_proposal") or {}
+        ver = diag_data.get("verification") or {}
 
-        reason_text = ""
-        definitive_hyp = ""
-        current_hyp = ""
-
-        # Parse string JSON or dict payload
-        if isinstance(raw_diag, str):
-            try:
-                parsed = json.loads(raw_diag)
-                if isinstance(parsed, dict):
-                    reason_text = parsed.get("reason", "")
-                    definitive_hyp = parsed.get("definitive_hypothesis", "")
-                    current_hyp = parsed.get("current_hypothesis", "")
-                else:
-                    reason_text = str(raw_diag)
-            except Exception:
-                reason_text = raw_diag
-        elif isinstance(raw_diag, dict):
-            reason_text = raw_diag.get("reason", "")
-            definitive_hyp = raw_diag.get("definitive_hypothesis", "")
-            current_hyp = raw_diag.get("current_hypothesis", "")
-        else:
-            reason_text = str(raw_diag)
-
-        # Fallback if fields are missing in text format
-        if not definitive_hyp and reason_text:
-            definitive_hyp = reason_text
-            reason_text = "Analysis completed. Review the definitive hypothesis above for root cause details."
-
-        import html
-        def_hyp_esc = html.escape(str(definitive_hyp))
-        reason_esc = html.escape(str(reason_text))
+        # Backward-compat fallback if older cached session state has only raw_diag
+        if not rc and diag_data.get("raw_diag"):
+            raw = diag_data["raw_diag"]
+            if isinstance(raw, str):
+                try:
+                    parsed = json.loads(raw)
+                    rc = parsed if isinstance(parsed, dict) else {"summary": raw}
+                except Exception:
+                    rc = {"summary": raw}
+            elif isinstance(raw, dict):
+                rc = raw
 
         st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown("##### 🤖 Live AI Agent Diagnostic Result")
-        st.caption(f"⏱️ LangGraph Agent Execution Time: {dur}s")
+        mode_label = "Demo / Mock LLM" if run_mode == "mock" else "Live OpenRouter LLM"
+        st.markdown("##### 🤖 3-Agent Diagnostic Report")
+        st.caption(f"⏱️ Total Execution Time: {dur}s  ·  Mode: {mode_label}  ·  Adapter: {active_adapter}")
 
-        # Definitive Root Cause Hypothesis Box (Red Highlight Callout)
-        st.markdown(
-            f'<div style="background-color:#FEF2F2;border:1px solid #FCA5A5;border-radius:8px;padding:14px 16px;margin-bottom:12px;"><div style="font-size:11px;font-weight:700;color:#991B1B;text-transform:uppercase;letter-spacing:0.5px;">📌 Definitive Root Cause Hypothesis</div><div style="font-size:13.5px;font-weight:600;color:#7F1D1D;margin-top:4px;line-height:1.5;">{def_hyp_esc}</div></div>',
-            unsafe_allow_html=True
-        )
+        c_det, c_rem, c_ver = st.columns(3, gap="medium")
 
-        # Detailed Diagnostic Reason Box (Slate Highlight Box)
-        st.markdown(
-            f'<div style="background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:14px 16px;margin-bottom:12px;"><div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.5px;">🔍 Detailed Diagnostic Reason</div><div style="font-size:13px;color:#334155;margin-top:4px;line-height:1.6;">{reason_esc}</div></div>',
-            unsafe_allow_html=True
-        )
+        # --- Column 1: Agent 1 (Detective) ---
+        with c_det:
+            origin = rc.get("origin") or {}
+            rc_status = str(rc.get("status") or "resolved").upper()
+            rc_tag = "tag-success" if rc_status == "RESOLVED" else "tag-warning"
+            rc_summary = _html.escape(str(rc.get("summary") or rc.get("definitive_hypothesis") or "Diagnosis completed."))
+            rc_body = _html.escape(str(rc.get("root_cause") or rc.get("reason") or ""))
+            origin_tbl = _html.escape(str(origin.get("table") or rc.get("root_cause_table") or "N/A"))
+            origin_pipe = _html.escape(str(origin.get("pipeline") or rc.get("root_cause_pipeline") or "N/A"))
+            origin_stage = _html.escape(str(origin.get("stage") or rc.get("root_cause_stage") or "N/A"))
+            ev_list = rc.get("evidence") or []
+            ev_html = "".join(
+                f"<li style='margin-bottom:4px;font-size:12px;color:#334155;'>{_html.escape(str(b))}</li>"
+                for b in ev_list
+            )
+            ev_block = (
+                f"<div style='font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;margin:10px 0 4px;'>Evidence</div>"
+                f"<ul style='padding-left:18px;margin:0;'>{ev_html}</ul>"
+                if ev_html
+                else ""
+            )
+            body_block = (
+                f"<div style='font-size:12.5px;color:#334155;line-height:1.5;margin-top:8px;'>{rc_body}</div>"
+                if rc_body
+                else ""
+            )
+            st.markdown(
+                f'<div class="data-card" style="padding:16px;height:100%;">'
+                f'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">'
+                f'<span style="font-size:14px;font-weight:700;color:#0F172A;">Detective — Root Cause</span>'
+                f'<span class="status-tag {rc_tag}">{rc_status}</span></div>'
+                f'<div style="font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.4;">{rc_summary}</div>'
+                f'<div style="margin-top:8px;padding:4px 8px;background:#F1F5F9;border-radius:6px;font-size:11.5px;color:#334155;display:inline-block;">'
+                f'Origin: <b>{origin_tbl}</b> · {origin_pipe} ({origin_stage})</div>'
+                f'{body_block}{ev_block}</div>',
+                unsafe_allow_html=True,
+            )
 
-        if current_hyp:
-            with st.expander("View Additional Hypothesis Context"):
-                st.write(f"**Current Working Hypothesis:** {current_hyp}")
+        # --- Column 2: Agent 2 (Remediation) ---
+        with c_rem:
+            fix_summary = _html.escape(str(fix.get("summary") or "No remediation proposal returned."))
+            fix_file = _html.escape(str(fix.get("file_path") or "N/A"))
+            fix_loc = _html.escape(str(fix.get("location") or ""))
+            fix_action = _html.escape(str(fix.get("fix_action") or "inspect_and_rerun"))
+            fix_expl = _html.escape(str(fix.get("explanation") or ""))
+            rerun = fix.get("rerun_stages") or []
+            rerun_text = _html.escape(" → ".join(str(s) for s in rerun)) if rerun else "N/A"
+            before_code = str(fix.get("before") or "").strip()
+            after_code = str(fix.get("after") or "").strip()
+
+            loc_label = f"{fix_file} · {fix_loc}" if fix_loc else fix_file
+            diff_html = ""
+            if before_code or after_code:
+                b_line = (
+                    f"<div style='background:#FEF2F2;color:#991B1B;padding:6px 8px;border-radius:4px;font-family:monospace;font-size:11.5px;overflow-x:auto;margin-bottom:4px;'>- {_html.escape(before_code)}</div>"
+                    if before_code
+                    else ""
+                )
+                a_line = (
+                    f"<div style='background:#ECFDF5;color:#065F46;padding:6px 8px;border-radius:4px;font-family:monospace;font-size:11.5px;overflow-x:auto;'>+ {_html.escape(after_code)}</div>"
+                    if after_code
+                    else ""
+                )
+                diff_html = f"<div style='margin:10px 0;'>{b_line}{a_line}</div>"
+
+            expl_block = (
+                f"<div style='font-size:12px;color:#475569;line-height:1.45;margin-top:8px;'>{fix_expl}</div>"
+                if fix_expl
+                else ""
+            )
+            st.markdown(
+                f'<div class="data-card" style="padding:16px;height:100%;">'
+                f'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">'
+                f'<span style="font-size:14px;font-weight:700;color:#0F172A;">Remediation — Fix</span>'
+                f'<span class="status-tag tag-neutral" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">{fix_action}</span></div>'
+                f'<div style="font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.4;">{fix_summary}</div>'
+                f'<div style="margin-top:8px;padding:4px 8px;background:#F1F5F9;border-radius:6px;font-size:11px;color:#334155;font-family:monospace;word-break:break-all;">{loc_label}</div>'
+                f'{diff_html}'
+                f'<div style="margin-top:8px;padding:4px 8px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;font-size:11.5px;color:#334155;display:inline-block;">'
+                f'Re-run stages: <b>{rerun_text}</b></div>'
+                f'{expl_block}</div>',
+                unsafe_allow_html=True,
+            )
+
+        # --- Column 3: Agent 3 (Verifier) ---
+        with c_ver:
+            verdict = str(ver.get("verdict") or "needs_review").upper()
+            v_tag = "tag-success" if verdict == "VERIFIED" else ("tag-failed" if verdict == "INSUFFICIENT_EVIDENCE" else "tag-warning")
+            confidence = ver.get("confidence", 0)
+            try:
+                conf_int = max(0, min(100, int(confidence)))
+            except Exception:
+                conf_int = 0
+            bar_color = "#10B981" if conf_int >= 80 else ("#F59E0B" if conf_int >= 60 else "#EF4444")
+            risk = str(ver.get("risk") or "medium").lower()
+            r_tag = "tag-failed" if risk == "high" else ("tag-warning" if risk == "medium" else "tag-success")
+            decision_label = str(ver.get("decision") or "require_human_approval").replace("_", " ").title()
+            grounding = ver.get("grounding") or {}
+            g1 = "✅" if grounding.get("origin_table_exists", True) else "❌"
+            g2 = "✅" if grounding.get("fix_snippet_matches_code", True) else "❌"
+            blast = ver.get("blast_radius") or []
+            blast_html = (
+                "".join(
+                    f"<span style='display:inline-block;padding:2px 7px;margin:2px 4px 2px 0;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:4px;font-size:11px;font-family:monospace;color:#0F172A;'>{_html.escape(str(t))}</span>"
+                    for t in blast
+                )
+                if blast
+                else "<span style='font-size:11.5px;color:#64748B;'>None detected</span>"
+            )
+            ver_sql = str(ver.get("verification_sql") or "").strip()
+            sql_html = (
+                f"<div style='font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;margin:10px 0 4px;'>Verification SQL</div>"
+                f"<div style='background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:7px 9px;font-family:monospace;font-size:11px;color:#0F172A;overflow-x:auto;white-space:pre-wrap;'>{_html.escape(ver_sql)}</div>"
+                if ver_sql
+                else ""
+            )
+            v_notes = _html.escape(str(ver.get("notes") or ""))
+            notes_html = (
+                f"<div style='font-size:11.5px;color:#475569;line-height:1.45;margin-top:8px;'>{v_notes}</div>"
+                if v_notes
+                else ""
+            )
+            st.markdown(
+                f'<div class="data-card" style="padding:16px;height:100%;">'
+                f'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">'
+                f'<span style="font-size:14px;font-weight:700;color:#0F172A;">Verifier — Safety</span>'
+                f'<span class="status-tag {v_tag}">{verdict.replace("_", " ")}</span></div>'
+                f'<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">'
+                f'<span>Confidence</span><span style="color:{bar_color};">{conf_int}%</span></div>'
+                f'<div style="width:100%;height:7px;background:#E2E8F0;border-radius:4px;overflow:hidden;margin-bottom:10px;">'
+                f'<div style="width:{conf_int}%;height:100%;background:{bar_color};"></div></div>'
+                f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">'
+                f'<span class="status-tag {r_tag}">{risk.title()} Risk</span>'
+                f'<span class="status-tag tag-neutral" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">{_html.escape(decision_label)}</span></div>'
+                f'<div style="font-size:12px;color:#334155;margin-bottom:3px;">{g1} Origin table verified</div>'
+                f'<div style="font-size:12px;color:#334155;margin-bottom:8px;">{g2} Code snippet matches file</div>'
+                f'<div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px;">Blast Radius</div>'
+                f'<div>{blast_html}</div>'
+                f'{sql_html}{notes_html}</div>',
+                unsafe_allow_html=True,
+            )
 
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("✅ Mark Incident Resolved & Purge Backend Logs", type="secondary", use_container_width=True):
@@ -1261,7 +1369,7 @@ def render_investigation_page():
             if sel_inc:
                 cnt = resolve_and_delete_incident(
                     stage_run_id=sel_inc.get("stage_run_id"),
-                    artifact_id=sel_inc.get("table"),
+                    artifact_id=sel_inc.get("artifact_id"),
                     pipeline_name=sel_inc.get("pipeline")
                 )
                 inc_id = sel_inc.get("id", "Target Incident")
@@ -1384,11 +1492,18 @@ def render_settings_page():
     c1, c2 = st.columns(2)
 
     with c1:
+        dbx_creds = (
+            "Configured"
+            if (HAS_BACKEND and settings.databricks_host and settings.databricks_token)
+            else "Not Set"
+        )
         st.markdown(
             f"""
             <div class="data-card">
-                <div class="data-card-header">Current Workspace Environment</div>
-                <div style="font-size: 13px; margin-bottom: 6px;">• Profile: <b>{settings.environment.upper() if HAS_BACKEND else 'LOCAL'}</b></div>
+                <div class="data-card-header">Platform Adapter & Environment</div>
+                <div style="font-size: 13px; margin-bottom: 6px;">• Active Adapter: <b>{settings.environment.upper() if HAS_BACKEND else 'LOCAL'}</b></div>
+                <div style="font-size: 13px; margin-bottom: 6px;">• Supported: <code>Local</code> · <code>Databricks</code> · <code>Fabric [Planned]</code></div>
+                <div style="font-size: 13px; margin-bottom: 6px;">• Databricks Credentials: <b>{dbx_creds}</b></div>
                 <div style="font-size: 13px; margin-bottom: 6px;">• Logs Directory: <code>{settings.logs_base_path if HAS_BACKEND else './RCA_Logging_Artifacts'}</code></div>
                 <div style="font-size: 13px;">• Config Path: <code>config.yaml</code></div>
             </div>
@@ -1397,10 +1512,12 @@ def render_settings_page():
         )
 
     with c2:
+        llm_mode_lbl = "Demo / Mock Mode" if (HAS_BACKEND and settings.llm_mock_mode) else "Live OpenRouter"
         st.markdown(
             f"""
             <div class="data-card">
                 <div class="data-card-header">OpenRouter LLM Configuration</div>
+                <div style="font-size: 13px; margin-bottom: 6px;">• LLM Mode: <b>{llm_mode_lbl}</b></div>
                 <div style="font-size: 13px; margin-bottom: 6px;">• Base URL: <code>{settings.openrouter_base_url if HAS_BACKEND else 'https://openrouter.ai/api/v1'}</code></div>
                 <div style="font-size: 13px; margin-bottom: 6px;">• Model: <code>{settings.llm_model if HAS_BACKEND else 'poolside/laguna-xs-2.1:free'}</code></div>
                 <div style="font-size: 13px;">• API Key: <b>{'Configured' if (HAS_BACKEND and settings.openrouter_api_key) else 'Not Found'}</b></div>

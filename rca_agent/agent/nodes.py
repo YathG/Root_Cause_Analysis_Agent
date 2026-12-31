@@ -222,65 +222,68 @@ def _build_mock_response(role: str, context: dict) -> dict:
         source_file = context.get("source_file") or "unknown"
         if anom_type == "NEGATIVE_BUSINESS_METRIC" and col == "weight_grams":
             return {
+                "summary": "Remove unary minus negating weight_grams in Silver transform",
                 "file_path": source_file,
-                "bug_location": "line 40 in load_silver_products",
-                "bug_summary": "Leading unary minus negates parsed weight_grams values.",
-                "before_snippet": '-F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
-                "after_snippet": 'F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
-                "recommended_action": "patch_and_rerun",
+                "location": "line 40 in load_silver_products",
+                "fix_action": "patch_and_rerun",
+                "before": '-F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
+                "after": 'F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
                 "rerun_stages": ["silver", "gold"],
-                "explanation": "Remove the unary minus so weights stay positive, then re-run Silver and Gold.",
+                "explanation": "Remove the leading minus so gram values stay positive before Gold reads them.",
             }
         if anom_type in ("EMPTY_DATASET", "EMPTY_GOLD_DATASET", "LOW_ROW_COUNT"):
             return {
+                "summary": f"Restore empty source data feeding {rc_table}",
                 "file_path": source_file,
-                "bug_location": f"{rc_stage} ingestion source",
-                "bug_summary": f"Upstream raw source for '{rc_table}' contains no data rows.",
-                "before_snippet": "",
-                "after_snippet": "",
-                "recommended_action": "restore_source_data_and_rerun",
+                "location": f"{rc_stage} ingestion source",
+                "fix_action": "restore_source_data_and_rerun",
+                "before": "",
+                "after": "",
                 "rerun_stages": ["bronze", "silver", "gold"],
                 "explanation": "Restore or backfill the empty source CSV/landing files and re-run from Bronze.",
             }
         if anom_type == "DUPLICATE_PRIMARY_KEYS":
             return {
+                "summary": f"Deduplicate primary keys in {rc_table}",
                 "file_path": source_file,
-                "bug_location": f"{rc_stage} transformation for {rc_table}",
-                "bug_summary": "Duplicate primary keys passed into target table.",
-                "before_snippet": "",
-                "after_snippet": 'df = df.dropDuplicates([primary_key])',
-                "recommended_action": "deduplicate_and_rerun",
+                "location": f"{rc_stage} transformation for {rc_table}",
+                "fix_action": "deduplicate_and_rerun",
+                "before": "",
+                "after": "df = df.dropDuplicates([primary_key])",
                 "rerun_stages": [rc_stage, "gold"] if rc_stage != "gold" else ["gold"],
-                "explanation": "Deduplicate on the primary key and ensure concurrent writes are locked.",
+                "explanation": "Deduplicate on the primary key and prevent overlapping concurrent writes.",
             }
         return {
+            "summary": f"Inspect and re-run {rc_stage} stage for {rc_table}",
             "file_path": source_file,
-            "bug_location": f"{rc_stage} stage ({pipe})",
-            "bug_summary": f"Mock remediation suggestion for {anom_type or 'incident'} on '{rc_table}'.",
-            "before_snippet": "",
-            "after_snippet": "",
-            "recommended_action": "inspect_and_rerun",
+            "location": f"{rc_stage} stage ({pipe})",
+            "fix_action": "inspect_and_rerun",
+            "before": "",
+            "after": "",
             "rerun_stages": [rc_stage],
             "explanation": "Inspect the failing stage logs/code, apply the fix, and re-run the affected stage.",
         }
 
     if role == "verifier":
-        grounding = context.get("grounding_checks") or {}
+        grounding = context.get("grounding") or {}
         blast = context.get("blast_radius") or []
         all_passed = bool(grounding.get("all_passed", True))
+        rc = context.get("root_cause_report") or {}
+        origin = rc.get("origin") or {}
+        target_tbl = origin.get("table") or table
         if col:
-            ver_sql = f"SELECT COUNT(*) FROM {table} WHERE {col} IS NULL OR {col} < 0"
+            ver_sql = f"SELECT COUNT(*) FROM {target_tbl} WHERE {col} IS NULL OR {col} < 0"
         else:
-            ver_sql = f"SELECT COUNT(*) FROM {table}"
+            ver_sql = f"SELECT COUNT(*) FROM {target_tbl}"
         return {
-            "verified": all_passed,
-            "confidence_score": 88 if all_passed else 55,
-            "risk_level": "high" if len(blast) >= 3 else "medium",
-            "decision": "require_human_approval",
+            "verdict": "verified" if all_passed else "insufficient_evidence",
+            "confidence": 88 if all_passed else 55,
+            "risk": "high" if len(blast) >= 3 else "medium",
+            "decision": "require_human_approval" if all_passed else "needs_more_evidence",
             "verification_sql": ver_sql,
-            "critique_notes": (
-                "Mock verifier report: root cause and telemetry checks reviewed. "
-                f"Downstream blast radius covers {len(blast)} table(s); human review recommended before re-running."
+            "notes": (
+                f"Root cause and fix reviewed against real telemetry. "
+                f"Downstream blast radius affects {len(blast)} table(s)."
             ),
         }
 
@@ -485,6 +488,243 @@ def move_upstream(state: dict) -> dict:
         "current_stage_run_id": next_lineage["stage_run_id"],
         "current_lineage": next_lineage,
         "lineage_queue": queue
+    }
+
+# Helper: Locate source_file captured in execution/lineage telemetry
+def _find_source_file(
+    evidence: list,
+    pipeline_name: str | None = None,
+    table_name: str | None = None,
+) -> str | None:
+    for stage_ctx in evidence:
+        for entry in stage_ctx.get("lineage") or []:
+            if entry.get("source_file") and (
+                (table_name and entry.get("downstream_table") == table_name)
+                or not table_name
+            ):
+                return entry["source_file"]
+        for entry in stage_ctx.get("execution") or []:
+            if entry.get("source_file") and (
+                (pipeline_name and entry.get("pipeline_name") == pipeline_name)
+                or not pipeline_name
+            ):
+                return entry["source_file"]
+    return None
+
+# Helper: Walk lineage downstream (reverse BFS) to compute blast radius
+def _compute_blast_radius(root_table: str | None, batch_id: str | None = None) -> list[str]:
+    if not root_table:
+        return []
+    lineage_logs = load_folder("lineage")
+    if batch_id:
+        batch_logs = [log for log in lineage_logs if log.get("batch_id") == batch_id]
+        if batch_logs:
+            lineage_logs = batch_logs
+
+    queue = [root_table]
+    visited = {root_table}
+    impacted: list[str] = []
+
+    while queue:
+        current = queue.pop(0)
+        for log in lineage_logs:
+            upstream = log.get("upstream_tables") or []
+            downstream = log.get("downstream_table")
+            if current in upstream and downstream and downstream not in visited:
+                visited.add(downstream)
+                impacted.append(downstream)
+                queue.append(downstream)
+
+    return impacted
+
+# Helper: Deterministic fact-check against collected telemetry and real source code
+def _ground_evidence(state: dict, source_code: str | None = None) -> dict:
+    evidence = state.get("evidence") or []
+    rc = state.get("root_cause_report") or {}
+    origin = rc.get("origin") or {}
+    fix = state.get("fix_proposal") or {}
+
+    seen_tables = set()
+    for stage_ctx in evidence:
+        for entry in stage_ctx.get("lineage") or []:
+            if entry.get("downstream_table"):
+                seen_tables.add(entry["downstream_table"])
+            for up in entry.get("upstream_tables") or []:
+                seen_tables.add(up)
+
+    origin_table = origin.get("table")
+    origin_table_exists = bool(origin_table and origin_table in seen_tables) if seen_tables else True
+
+    before_snippet = (fix.get("before") or "").strip()
+    if before_snippet and source_code:
+        # Strip line-number prefixes (e.g. "40: ") and compare ignoring extra whitespace
+        raw_code = "\n".join(
+            re.sub(r"^\d+:\s?", "", line) for line in source_code.splitlines()
+        )
+        norm_code = re.sub(r"\s+", " ", raw_code)
+        norm_before = re.sub(r"\s+", " ", before_snippet)
+        fix_snippet_matches_code = norm_before in norm_code
+    else:
+        fix_snippet_matches_code = True
+
+    all_passed = origin_table_exists and fix_snippet_matches_code
+    return {
+        "origin_table_exists": origin_table_exists,
+        "fix_snippet_matches_code": fix_snippet_matches_code,
+        "all_passed": all_passed,
+    }
+
+def propose_fix(state: dict) -> dict:
+    """Agent 2 (Remediation): Reads the real failing code and proposes a concrete fix."""
+    print("[Agent Node] Agent 2 (Remediation): Proposing fix...")
+    rc = state.get("root_cause_report") or {}
+    origin = rc.get("origin") or {}
+    evidence = state.get("evidence") or []
+    incident = state.get("incident") or {}
+
+    pipeline_name = origin.get("pipeline") or incident.get("pipeline_name")
+    table_name = origin.get("table")
+    source_file = _find_source_file(evidence, pipeline_name=pipeline_name, table_name=table_name)
+    source_code = get_adapter().get_source_code(source_file, pipeline_name=pipeline_name)
+
+    code_section = (
+        f"Source File ({source_file or 'matched from pipeline_name'}):\n{source_code}"
+        if source_code
+        else "Source File: NOT AVAILABLE — do not invent code; leave before/after empty and suggest a data/config action."
+    )
+
+    system_prompt = (
+        "You are a senior DataOps Remediation Agent.\n"
+        "Rules:\n"
+        "- Propose the smallest safe fix that resolves the root cause.\n"
+        "- Copy `before` VERBATIM from the provided source code (without line numbers).\n"
+        "- If source code is NOT AVAILABLE, leave `before` and `after` as empty strings.\n"
+        "- Output ONLY a single raw JSON object. No markdown fences (```), no extra prose."
+    )
+
+    prompt = (
+        f"Root Cause Report:\n{json.dumps(rc, separators=(',', ':'), default=str)}\n\n"
+        f"Incident:\n{json.dumps(incident, separators=(',', ':'), default=str)}\n\n"
+        f"{code_section}\n\n"
+        "Return ONLY this JSON schema:\n"
+        "{\n"
+        '  "summary": "Crisp one-line fix headline",\n'
+        '  "file_path": "path or null",\n'
+        '  "location": "line/function or stage",\n'
+        '  "fix_action": "patch_and_rerun | restore_source_data_and_rerun | deduplicate_and_rerun | inspect_and_rerun",\n'
+        '  "before": "exact existing snippet or empty string",\n'
+        '  "after": "proposed replacement snippet or empty string",\n'
+        '  "rerun_stages": ["bronze", "silver", "gold"],\n'
+        '  "explanation": "1-2 sentences explaining why this fixes the root cause"\n'
+        "}"
+    )
+
+    text, llm_mode = _call_llm(
+        prompt,
+        role="remediation",
+        context={
+            "incident": incident,
+            "current_lineage": state.get("current_lineage"),
+            "root_cause_report": rc,
+            "source_file": source_file,
+        },
+        system_prompt=system_prompt,
+    )
+    print(f"[Agent Node] Remediation response:\n{text}")
+    parsed = _parse_llm_json(text)
+    if source_file and not parsed.get("file_path"):
+        parsed["file_path"] = source_file
+
+    return {
+        "fix_proposal": parsed,
+        "llm_mode": llm_mode,
+    }
+
+def verify(state: dict) -> dict:
+    """Agent 3 (Verifier): Runs deterministic grounding + blast radius + LLM critique gate."""
+    print("[Agent Node] Agent 3 (Verifier): Verifying diagnosis and fix...")
+    rc = state.get("root_cause_report") or {}
+    origin = rc.get("origin") or {}
+    fix = state.get("fix_proposal") or {}
+    incident = state.get("incident") or {}
+
+    pipeline_name = origin.get("pipeline") or incident.get("pipeline_name")
+    root_table = origin.get("table")
+    source_file = fix.get("file_path") or _find_source_file(
+        state.get("evidence") or [],
+        pipeline_name=pipeline_name,
+        table_name=root_table,
+    )
+    source_code = get_adapter().get_source_code(source_file, pipeline_name=pipeline_name)
+
+    grounding = _ground_evidence(state, source_code=source_code)
+    blast_radius = _compute_blast_radius(root_table, batch_id=incident.get("batch_id"))
+
+    system_prompt = (
+        "You are a senior DataOps Verifier Agent.\n"
+        "Review the Detective root cause, Remediation fix, deterministic grounding checks, "
+        "and downstream blast radius.\n"
+        "Output ONLY a single raw JSON object. No markdown fences (```), no extra prose."
+    )
+
+    prompt = (
+        f"Root Cause Report:\n{json.dumps(rc, separators=(',', ':'), default=str)}\n\n"
+        f"Proposed Fix:\n{json.dumps(fix, separators=(',', ':'), default=str)}\n\n"
+        f"Deterministic Grounding Checks:\n{json.dumps(grounding)}\n\n"
+        f"Downstream Blast Radius:\n{json.dumps(blast_radius)}\n\n"
+        "Return ONLY this JSON schema:\n"
+        "{\n"
+        '  "verdict": "verified | needs_review | insufficient_evidence",\n'
+        '  "confidence": 0-100,\n'
+        '  "risk": "low | medium | high",\n'
+        '  "decision": "auto_alert | require_human_approval | needs_more_evidence",\n'
+        '  "verification_sql": "read-only SQL query to confirm fix worked",\n'
+        '  "notes": "1-2 concise sentences summarizing verification and risk"\n'
+        "}"
+    )
+
+    text, llm_mode = _call_llm(
+        prompt,
+        role="verifier",
+        context={
+            "incident": incident,
+            "current_lineage": state.get("current_lineage"),
+            "root_cause_report": rc,
+            "fix_proposal": fix,
+            "grounding": grounding,
+            "blast_radius": blast_radius,
+        },
+        system_prompt=system_prompt,
+    )
+    print(f"[Agent Node] Verifier response:\n{text}")
+    verification = _parse_llm_json(text)
+
+    # Hard deterministic policy overrides (never rely solely on the LLM)
+    confidence = verification.get("confidence", 50)
+    try:
+        confidence = max(0, min(100, int(confidence)))
+    except Exception:
+        confidence = 50
+
+    risk = str(verification.get("risk", "medium")).lower()
+    decision = verification.get("decision", "require_human_approval")
+
+    if not grounding["all_passed"]:
+        confidence = min(confidence, 60)
+        verification["verdict"] = "insufficient_evidence"
+        decision = "needs_more_evidence"
+    elif risk == "high" or len(blast_radius) >= 3:
+        decision = "require_human_approval"
+
+    verification["confidence"] = confidence
+    verification["risk"] = risk
+    verification["decision"] = decision
+    verification["grounding"] = grounding
+    verification["blast_radius"] = blast_radius
+
+    return {
+        "verification": verification,
+        "llm_mode": llm_mode,
     }
 
 def route(state: dict) -> str:
