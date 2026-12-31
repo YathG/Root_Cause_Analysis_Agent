@@ -30,3 +30,15 @@ class PipelineState(TypedDict):
 
     # Final diagnosis text or intermediate decision JSON returned by the LLM
     diagnosis: str
+
+    # Parsed structured JSON from Agent 1 (Detective)
+    root_cause_report: dict
+
+    # Proposed code/data fix from Agent 2 (Remediation)
+    fix_proposal: dict
+
+    # Grounding, blast radius, confidence & risk gate from Agent 3 (Verifier)
+    verification: dict
+
+    # Tracks whether LLM calls ran in 'live' or 'mock' mode
+    llm_mode: str

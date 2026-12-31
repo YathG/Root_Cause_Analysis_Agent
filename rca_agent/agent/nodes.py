@@ -5,6 +5,7 @@ import traceback
 from datetime import datetime
 from openai import OpenAI
 
+from rca_agent.adapters import get_adapter
 from rca_agent.config import settings
 
 # Helper: Get OpenRouter Client
@@ -20,31 +21,9 @@ def _get_client() -> OpenAI:
         api_key=api_key
     )
 
-# Helper: Get logs directory path
-def _get_logs_path() -> str:
-    # settings.logs_base_path is eg: './data/RCA_Logging_Artifacts'
-    # The agent expects to read logs from settings.logs_base_path/logs/
-    return os.path.join(settings.logs_base_path, "logs").replace("\\", "/")
-
-# Helper: Load all JSON files in a folder
+# Helper: Load all JSON events for a telemetry category via the active platform adapter
 def load_folder(folder_name: str) -> list:
-    logs_dir = _get_logs_path()
-    folder_path = os.path.join(logs_dir, folder_name).replace("\\", "/")
-    artifacts = []
-
-    if not os.path.exists(folder_path):
-        return artifacts
-
-    for file in os.listdir(folder_path):
-        if file.endswith(".json"):
-            file_path = os.path.join(folder_path, file)
-            try:
-                with open(file_path, "r") as f:
-                    artifacts.append(json.load(f))
-            except Exception as e:
-                print(f"Error loading {file}: {e}")
-
-    return artifacts
+    return get_adapter().load_events(folder_name)
 
 # Helper: Get latest failure
 def get_latest_failure() -> dict:
@@ -92,21 +71,244 @@ def get_upstream_lineage(upstream_table: str, batch_id: str) -> list:
             matches.append(log)
     return matches
 
-# Helper: Parse continue_search reliably from LLM JSON output
-def _parse_continue_search(text: str) -> bool:
+# Helper: Parse a JSON object reliably from LLM output (handles markdown fences & surrounding prose)
+def _parse_llm_json(text: str) -> dict:
     if not text:
-        return False
+        return {}
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
     try:
         parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return bool(parsed.get("continue_search", False))
+        return parsed if isinstance(parsed, dict) else {}
     except Exception:
-        pass
-    return bool(re.search(r'"continue_search"\s*:\s*true\b', text, re.IGNORECASE))
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                pass
+    return {}
+
+# Helper: Parse whether the Detective wants to continue upstream
+def _parse_continue_search(text: str) -> bool:
+    parsed = _parse_llm_json(text)
+    if "status" in parsed:
+        return str(parsed.get("status", "")).strip().lower() == "investigating"
+    if "continue_search" in parsed:
+        return bool(parsed.get("continue_search", False))
+    return bool(
+        re.search(r'"status"\s*:\s*"investigating"', text or "", re.IGNORECASE)
+        or re.search(r'"continue_search"\s*:\s*true\b', text or "", re.IGNORECASE)
+    )
+
+# Helper: Compact telemetry JSON and trim oversized tracebacks while keeping the root exception tail
+def _compact_evidence(evidence: list, max_error_chars: int = 1200) -> str:
+    trimmed = []
+    for stage_ctx in evidence:
+        cleaned_ctx = {}
+        for key, items in stage_ctx.items():
+            if not items:
+                continue
+            cleaned_items = []
+            for item in items:
+                copy_item = dict(item)
+                details = copy_item.get("details")
+                if isinstance(details, dict) and isinstance(details.get("error"), str):
+                    err = details["error"]
+                    if len(err) > max_error_chars:
+                        copy_item["details"] = {
+                            **details,
+                            "error": "...[truncated]...\n" + err[-max_error_chars:],
+                        }
+                cleaned_items.append(copy_item)
+            cleaned_ctx[key] = cleaned_items
+        if cleaned_ctx:
+            trimmed.append(cleaned_ctx)
+    return json.dumps(trimmed, separators=(",", ":"), default=str)
+
+# Helper: Build telemetry-aware mock JSON responses for offline hackathon demos
+def _build_mock_response(role: str, context: dict) -> dict:
+    incident = context.get("incident") or {}
+    lineage = context.get("current_lineage") or {}
+    has_upstream = bool(context.get("has_upstream", False))
+    details = incident.get("details") or {}
+    anom_type = incident.get("anomaly_type") or ""
+    pipe = incident.get("pipeline_name") or "unknown_pipeline"
+    stage = incident.get("stage_name") or "unknown"
+    table = lineage.get("downstream_table") or pipe
+    col = details.get("metric_column") or details.get("column_name")
+
+    if role == "detective":
+        if anom_type == "NEGATIVE_BUSINESS_METRIC":
+            root_pipe = "silver_products_pipeline" if "products" in pipe else pipe
+            root_stage = "silver" if "products" in pipe else stage
+            root_table = "silver.slv_products" if "products" in pipe else table
+            cited_cols = [col] if col else []
+            failed_rows = details.get("failed_rows", "multiple")
+            summary = f"{failed_rows} negative {col or 'metric'} values in {table} originated in {root_stage.capitalize()}"
+            root_cause = (
+                f"Negative values in '{col or 'metric column'}' ({failed_rows} rows) originated "
+                f"in upstream transformation '{root_pipe}' ({root_stage} stage), not raw source ingestion."
+            )
+            ev_bullets = [
+                f"{table}: {anom_type} on {col or 'metric'} ({failed_rows} rows)",
+                f"Origin traced to {root_table} ({root_pipe})",
+            ]
+        elif anom_type in ("EMPTY_DATASET", "EMPTY_GOLD_DATASET", "LOW_ROW_COUNT"):
+            root_pipe = pipe
+            root_stage = stage
+            root_table = table
+            cited_cols = []
+            summary = f"Empty dataset in {table} cascaded from upstream source"
+            root_cause = (
+                f"Dataset '{table}' produced 0/low rows because upstream source data was empty "
+                f"in '{pipe}' ({stage} stage). Propagated downstream as a symptom."
+            )
+            ev_bullets = [f"{table}: {anom_type} reported in {pipe} ({stage})"]
+        elif anom_type == "DUPLICATE_PRIMARY_KEYS":
+            root_pipe = pipe
+            root_stage = stage
+            root_table = table
+            cited_cols = details.get("primary_key") if isinstance(details.get("primary_key"), list) else []
+            dup_cnt = details.get("duplicate_count", "multiple")
+            summary = f"{dup_cnt} duplicate primary key(s) detected in {table}"
+            root_cause = (
+                f"Detected {dup_cnt} duplicate primary key(s) in '{table}' during '{pipe}' "
+                f"({stage} stage). Likely caused by overlapping writes or missing deduplication."
+            )
+            ev_bullets = [f"{table}: {anom_type} ({dup_cnt} duplicate keys)"]
+        elif incident.get("status") == "FAILED" or anom_type == "PIPELINE_FAILURE":
+            root_pipe = pipe
+            root_stage = stage
+            root_table = table
+            cited_cols = []
+            err_preview = str(details.get("error", "Execution exception")).splitlines()[-1][:200]
+            summary = f"Execution failure in {pipe} ({stage} stage)"
+            root_cause = f"Execution failure in '{pipe}' ({stage} stage): {err_preview}"
+            ev_bullets = [f"{pipe} ({stage}): {err_preview}"]
+        else:
+            root_pipe = pipe
+            root_stage = stage
+            root_table = table
+            cited_cols = [col] if col else []
+            summary = f"{anom_type or 'Incident'} detected in {table}"
+            root_cause = (
+                f"Mock RCA diagnosis for incident '{anom_type or 'UNKNOWN'}' in "
+                f"'{pipe}' ({stage} stage) affecting '{table}'."
+            )
+            ev_bullets = [f"{pipe} ({stage}): {anom_type or 'UNKNOWN'}"]
+
+        return {
+            "status": "investigating" if has_upstream else "resolved",
+            "summary": summary,
+            "root_cause": root_cause,
+            "evidence": ev_bullets,
+            "origin": {
+                "pipeline": root_pipe,
+                "stage": root_stage,
+                "table": root_table,
+                "columns": cited_cols,
+            },
+        }
+
+    if role == "remediation":
+        rc = context.get("root_cause_report") or {}
+        origin = rc.get("origin") or {}
+        rc_table = origin.get("table") or rc.get("root_cause_table") or table
+        rc_stage = origin.get("stage") or rc.get("root_cause_stage") or stage
+        source_file = context.get("source_file") or "unknown"
+        if anom_type == "NEGATIVE_BUSINESS_METRIC" and col == "weight_grams":
+            return {
+                "file_path": source_file,
+                "bug_location": "line 40 in load_silver_products",
+                "bug_summary": "Leading unary minus negates parsed weight_grams values.",
+                "before_snippet": '-F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
+                "after_snippet": 'F.regexp_replace(F.col("weight_grams"), "g", "").cast(IntegerType())',
+                "recommended_action": "patch_and_rerun",
+                "rerun_stages": ["silver", "gold"],
+                "explanation": "Remove the unary minus so weights stay positive, then re-run Silver and Gold.",
+            }
+        if anom_type in ("EMPTY_DATASET", "EMPTY_GOLD_DATASET", "LOW_ROW_COUNT"):
+            return {
+                "file_path": source_file,
+                "bug_location": f"{rc_stage} ingestion source",
+                "bug_summary": f"Upstream raw source for '{rc_table}' contains no data rows.",
+                "before_snippet": "",
+                "after_snippet": "",
+                "recommended_action": "restore_source_data_and_rerun",
+                "rerun_stages": ["bronze", "silver", "gold"],
+                "explanation": "Restore or backfill the empty source CSV/landing files and re-run from Bronze.",
+            }
+        if anom_type == "DUPLICATE_PRIMARY_KEYS":
+            return {
+                "file_path": source_file,
+                "bug_location": f"{rc_stage} transformation for {rc_table}",
+                "bug_summary": "Duplicate primary keys passed into target table.",
+                "before_snippet": "",
+                "after_snippet": 'df = df.dropDuplicates([primary_key])',
+                "recommended_action": "deduplicate_and_rerun",
+                "rerun_stages": [rc_stage, "gold"] if rc_stage != "gold" else ["gold"],
+                "explanation": "Deduplicate on the primary key and ensure concurrent writes are locked.",
+            }
+        return {
+            "file_path": source_file,
+            "bug_location": f"{rc_stage} stage ({pipe})",
+            "bug_summary": f"Mock remediation suggestion for {anom_type or 'incident'} on '{rc_table}'.",
+            "before_snippet": "",
+            "after_snippet": "",
+            "recommended_action": "inspect_and_rerun",
+            "rerun_stages": [rc_stage],
+            "explanation": "Inspect the failing stage logs/code, apply the fix, and re-run the affected stage.",
+        }
+
+    if role == "verifier":
+        grounding = context.get("grounding_checks") or {}
+        blast = context.get("blast_radius") or []
+        all_passed = bool(grounding.get("all_passed", True))
+        if col:
+            ver_sql = f"SELECT COUNT(*) FROM {table} WHERE {col} IS NULL OR {col} < 0"
+        else:
+            ver_sql = f"SELECT COUNT(*) FROM {table}"
+        return {
+            "verified": all_passed,
+            "confidence_score": 88 if all_passed else 55,
+            "risk_level": "high" if len(blast) >= 3 else "medium",
+            "decision": "require_human_approval",
+            "verification_sql": ver_sql,
+            "critique_notes": (
+                "Mock verifier report: root cause and telemetry checks reviewed. "
+                f"Downstream blast radius covers {len(blast)} table(s); human review recommended before re-running."
+            ),
+        }
+
+    return {"message": f"Mock response for role '{role}'."}
+
+# Helper: Unified LLM caller supporting both live OpenRouter and offline mock mode
+def _call_llm(
+    prompt: str,
+    role: str,
+    context: dict | None = None,
+    system_prompt: str | None = None,
+) -> tuple[str, str]:
+    if settings.llm_mock_mode:
+        print(f"[Agent LLM] MOCK MODE active for role='{role}'")
+        return json.dumps(_build_mock_response(role, context or {}), indent=2), "mock"
+
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    client = _get_client()
+    response = client.chat.completions.create(
+        model=settings.llm_model,
+        messages=messages,
+        extra_body={"reasoning": {"enabled": True}}
+    )
+    return response.choices[0].message.content or "", "live"
 
 # Helper: Discover unvisited upstream lineage records without mutating state
 def _discover_upstream(state: dict) -> tuple:
@@ -179,88 +381,93 @@ def investigate(state: dict) -> dict:
     lineage_queue, visited_stage_runs = _discover_upstream(state)
     has_upstream = bool(lineage_queue)
 
+    queued_tables = [
+        item.get("downstream_table")
+        for item in lineage_queue
+        if item.get("downstream_table")
+    ]
+
     if has_upstream:
         upstream_note = (
-            "YES — more unvisited upstream lineage stages are available. "
-            'Set "continue_search": true if you need to inspect them.'
+            f"YES — unvisited upstream tables queued: {json.dumps(queued_tables)}. "
+            'Set "status": "investigating" only if the issue may have originated upstream.'
         )
     else:
         upstream_note = (
-            "NO — you have reached the end of available lineage; no further upstream stages exist. "
-            'You MUST set "continue_search": false and provide your final "definitive_hypothesis" '
-            "(do not return null) based on all collected evidence, noting any missing upstream visibility."
+            "NO — end of available lineage; no further upstream stages exist. "
+            'You MUST set "status": "resolved" and give the final root cause, '
+            "noting any missing upstream visibility."
         )
 
-    prompt = f"""
-    You are a senior DataOps Root Cause Analysis Agent.
-
-    Your goal is to identify the most likely root cause of the incident.
-
-    Important:
-    - The stage where an incident is observed is not necessarily where it originated.
-    - Distinguish between symptoms and root causes.
-    - A plausible explanation is not a definitive root cause.
-    - Prefer to continue the investigation if the issue may have originated upstream AND more upstream stages are available.
-    - Stop only when there is very strong evidence to confidently identify the originating cause, OR when no further upstream stages exist.
-
-    You do not have access to any tools, databases, logs, APIs, or external systems.
-
-    All available evidence has already been provided.
-
-    Do not request additional information.
-    Do not call tools.
-    Do not generate code, XML, function calls, SQL, or commands.
-
-    Incident Type:
-    {state["incident_type"]}
-
-    Upstream Stages Available:
-    {upstream_note}
-
-    Current Evidence:
-    {json.dumps(evidence, indent=2)}
-
-    Current Lineage:
-    {json.dumps(state["current_lineage"], indent=2)}
-
-    Return ONLY valid JSON in the exact format below:
-    {{
-        "continue_search": true/false,
-        "reason": "Why you are continuing or stopping the investigation",
-        "current_hypothesis": "Current best explanation based on available evidence",
-        "definitive_hypothesis": "Final root cause if confidently identified (required when no upstream stages remain), otherwise null"
-    }}
-    """
-
-    client = _get_client()
-    model = settings.llm_model
-    
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        extra_body={"reasoning": {"enabled": True}}
+    system_prompt = (
+        "You are a senior DataOps Root Cause Analysis Agent. "
+        "Your job is to pinpoint the originating root cause, not just the downstream symptom.\n"
+        "Rules:\n"
+        "- Copy origin.pipeline, origin.stage, origin.table, and origin.columns VERBATIM "
+        "from the provided JSON evidence. Never invent or paraphrase identifiers.\n"
+        "- Distinguish symptoms from root causes (e.g., Gold empty/negative rows caused by Silver/Bronze).\n"
+        "- Set status=\"resolved\" immediately when the current stage clearly caused the issue "
+        "(e.g., explicit runtime/SQL exception or missing-column error).\n"
+        "- Set status=\"investigating\" ONLY when upstream stages are available AND the issue may have originated there.\n"
+        "- If NO upstream stages remain, you MUST set status=\"resolved\".\n"
+        "- Do not call tools or generate code, SQL, or commands.\n"
+        "- Output ONLY a single raw JSON object. No markdown fences (```), no extra prose."
     )
 
-    text = response.choices[0].message.content
+    prompt = (
+        f"Target Incident ({state['incident_type']}):\n"
+        f"{json.dumps(state.get('incident'), separators=(',', ':'), default=str)}\n\n"
+        f"Current Stage Lineage:\n"
+        f"{json.dumps(state.get('current_lineage'), separators=(',', ':'), default=str)}\n\n"
+        f"Upstream Stages Available:\n"
+        f"{upstream_note}\n\n"
+        f"Collected Evidence (oldest to newest):\n"
+        f"{_compact_evidence(evidence)}\n\n"
+        "Return ONLY this JSON schema:\n"
+        "{\n"
+        '  "status": "investigating | resolved",\n'
+        '  "summary": "Crisp one-line headline (max 20 words)",\n'
+        '  "root_cause": "Clear 1-3 sentence explanation of where and why the issue started",\n'
+        '  "evidence": ["2-3 short factual bullets copied from logs"],\n'
+        '  "origin": {\n'
+        '    "pipeline": "exact pipeline_name from evidence or null",\n'
+        '    "stage": "bronze | silver | gold | null",\n'
+        '    "table": "exact downstream_table from lineage or null",\n'
+        '    "columns": ["exact column names from evidence, or empty list"]\n'
+        "  }\n"
+        "}"
+    )
+
+    text, llm_mode = _call_llm(
+        prompt,
+        role="detective",
+        context={
+            "incident": state.get("incident"),
+            "current_lineage": state.get("current_lineage"),
+            "has_upstream": has_upstream,
+            "evidence": evidence,
+        },
+        system_prompt=system_prompt,
+    )
     print(f"[Agent Node] Investigator response:\n{text}")
-    
+
     # Parse JSON safely and never allow continuing when no upstream stages remain
+    root_cause_report = _parse_llm_json(text)
     llm_wants_continue = _parse_continue_search(text)
     continue_search = has_upstream and llm_wants_continue
     if llm_wants_continue and not has_upstream:
         print("[Agent Node] No upstream stages remain; stopping search.")
+        if root_cause_report:
+            root_cause_report["status"] = "resolved"
 
     return {
         "evidence": evidence,
         "diagnosis": text,
+        "root_cause_report": root_cause_report,
         "continue_search": continue_search,
         "lineage_queue": lineage_queue,
-        "visited_stage_runs": visited_stage_runs
+        "visited_stage_runs": visited_stage_runs,
+        "llm_mode": llm_mode
     }
 
 def move_upstream(state: dict) -> dict:
