@@ -95,13 +95,17 @@ def _parse_llm_json(text: str) -> dict:
 # Helper: Parse whether the Detective wants to continue upstream
 def _parse_continue_search(text: str) -> bool:
     parsed = _parse_llm_json(text)
-    if "status" in parsed:
-        return str(parsed.get("status", "")).strip().lower() == "investigating"
-    if "continue_search" in parsed:
-        return bool(parsed.get("continue_search", False))
+    if parsed:
+        if "status" in parsed:
+            return str(parsed.get("status", "")).strip().lower() == "investigating"
+        if "continue_search" in parsed:
+            return bool(parsed.get("continue_search", False))
+        return False
+    # Fallback only when JSON failed to parse: inspect the leading status field only
+    head = (text or "").strip()[:200]
     return bool(
-        re.search(r'"status"\s*:\s*"investigating"', text or "", re.IGNORECASE)
-        or re.search(r'"continue_search"\s*:\s*true\b', text or "", re.IGNORECASE)
+        re.search(r'"status"\s*:\s*"investigating"', head, re.IGNORECASE)
+        or re.search(r'"continue_search"\s*:\s*true\b', head, re.IGNORECASE)
     )
 
 # Helper: Compact telemetry JSON and trim oversized tracebacks while keeping the root exception tail
@@ -340,11 +344,11 @@ def _discover_upstream(state: dict) -> tuple:
 
     if current_lineage:
         upstream_tables = list(current_lineage.get("upstream_tables", []))
-        # Prioritize upstream tables matching the incident dataset (e.g. "products" -> slv_products)
-        upstream_tables.sort(
-            key=lambda tbl: 0 if any(kw in str(tbl).lower() for kw in keywords) else 1
-        )
-        for table in upstream_tables:
+        # If any upstream table matches the incident dataset (e.g. "products" -> slv_products),
+        # focus strictly on matching tables to avoid wasting hops on unrelated dimensions.
+        matching = [tbl for tbl in upstream_tables if any(kw in str(tbl).lower() for kw in keywords)]
+        selected_tables = matching if matching else upstream_tables
+        for table in selected_tables:
             next_lineages = get_upstream_lineage(table, batch_id)
             for next_lineage in next_lineages:
                 node_key = _lineage_node_key(next_lineage)
@@ -460,7 +464,7 @@ def investigate(state: dict) -> dict:
         '  "status": "investigating | resolved",\n'
         '  "summary": "Crisp one-line headline (max 20 words)",\n'
         '  "root_cause": "Clear 1-3 sentence explanation of where and why the issue started",\n'
-        '  "evidence": ["2-3 short factual bullets copied from logs"],\n'
+        '  "evidence": ["2-3 short plain-English factual bullets with exact numbers and names, no raw JSON syntax"],\n'
         '  "origin": {\n'
         '    "pipeline": "exact pipeline_name from evidence or null",\n'
         '    "stage": "bronze | silver | gold | null",\n'
@@ -484,11 +488,24 @@ def investigate(state: dict) -> dict:
     print(f"[Agent Node] Investigator response:\n{text}")
 
     # Parse JSON safely and never allow continuing when no upstream stages remain
+    # or once the Detective hits its max step budget (prevents runaway API calls)
+    max_detective_steps = 4
     root_cause_report = _parse_llm_json(text)
     llm_wants_continue = _parse_continue_search(text)
-    continue_search = has_upstream and llm_wants_continue
-    if llm_wants_continue and not has_upstream:
-        print("[Agent Node] No upstream stages remain; stopping search.")
+    hit_step_cap = len(evidence) >= max_detective_steps
+    continue_search = has_upstream and llm_wants_continue and not hit_step_cap
+
+    print(
+        f"[Agent Node] Detective decision: parsed_status={root_cause_report.get('status')}, "
+        f"llm_wants_continue={llm_wants_continue}, has_upstream={has_upstream}, "
+        f"step={len(evidence)}/{max_detective_steps} -> continue_search={continue_search}"
+    )
+
+    if not continue_search:
+        if hit_step_cap and llm_wants_continue and has_upstream:
+            print("[Agent Node] Max Detective steps reached; handing off to Remediation.")
+        elif llm_wants_continue and not has_upstream:
+            print("[Agent Node] No upstream stages remain; handing off to Remediation.")
         if root_cause_report:
             root_cause_report["status"] = "resolved"
 
@@ -666,7 +683,7 @@ def propose_fix(state: dict) -> dict:
         f"{code_section}\n\n"
         "Return ONLY this JSON schema:\n"
         "{\n"
-        '  "summary": "Crisp one-line fix headline",\n'
+        '  "summary": "Crisp one-line proposed fix headline in imperative tense (e.g. Remove unary minus...)",\n'
         '  "file_path": "path or null",\n'
         '  "location": "line/function or stage",\n'
         '  "fix_action": "patch_and_rerun | restore_source_data_and_rerun | deduplicate_and_rerun | inspect_and_rerun",\n'
@@ -722,6 +739,9 @@ def verify(state: dict) -> dict:
         "You are a senior DataOps Verifier Agent.\n"
         "Review the Detective root cause, Remediation fix, deterministic grounding checks, "
         "and downstream blast radius.\n"
+        "Note: `blast_radius` intentionally excludes `origin.table` itself and lists only downstream dependent tables.\n"
+        "Score `confidence` on how well the diagnosis and proposed fix are supported by current telemetry — "
+        "do NOT penalize confidence just because post-fix verification has not been run yet.\n"
         "Output ONLY a single raw JSON object. No markdown fences (```), no extra prose."
     )
 

@@ -152,8 +152,54 @@ def test_shared_stage_run_id_prioritizes_matching_table(monkeypatch):
     }
     queue, visited = nodes._discover_upstream(state)
     queued_tables = [item["downstream_table"] for item in queue]
-    assert queued_tables == ["silver.slv_products", "silver.slv_brands", "silver.slv_category"]
+    assert queued_tables == ["silver.slv_products"]
     assert "s_slv:silver.slv_products" in visited
+
+
+def test_resolved_status_exits_to_remediation_immediately(monkeypatch):
+    anomalies = [
+        {
+            "batch_id": "b1",
+            "stage_run_id": "s_gold",
+            "artifact_id": "a_gold",
+            "event_type": "anomaly",
+            "timestamp": "2026-12-31 12:00:00",
+            "pipeline_name": "gold_products_pipeline",
+            "stage_name": "gold",
+            "anomaly_type": "NEGATIVE_BUSINESS_METRIC",
+            "details": {"metric_column": "weight_grams", "failed_rows": 50000},
+        }
+    ]
+    lineage = [
+        {"batch_id": "b1", "stage_run_id": "s_gold", "artifact_id": "a_gold", "upstream_tables": ["silver.slv_products"], "downstream_table": "gold.gld_products"},
+        {"batch_id": "b1", "stage_run_id": "s_silver", "artifact_id": "a_silver", "upstream_tables": ["bronze.brz_products"], "downstream_table": "silver.slv_products"},
+    ]
+    monkeypatch.setattr(
+        nodes,
+        "get_adapter",
+        lambda: _make_fake_adapter(anomalies=anomalies, lineage=lineage, source_code="40: x = 1"),
+    )
+
+    roles_called = []
+    def fake_call_llm(prompt, role, context=None, system_prompt=None):
+        roles_called.append(role)
+        if role == "detective":
+            return (
+                '{"status":"resolved","summary":"Found immediately",'
+                '"root_cause":"Root cause at gold referencing status: investigating in prose",'
+                '"evidence":["e1"],"origin":{"pipeline":"gold_products_pipeline",'
+                '"stage":"gold","table":"gold.gld_products","columns":["weight_grams"]}}',
+                "live",
+            )
+        if role == "remediation":
+            return '{"summary":"fix","file_path":"gold.py","location":"l1","fix_action":"inspect_and_rerun","before":"","after":"","rerun_stages":["gold"],"explanation":"e"}', "live"
+        return '{"verdict":"verified","confidence":90,"risk":"low","decision":"auto_alert","verification_sql":"SELECT 1","notes":"ok"}', "live"
+
+    monkeypatch.setattr(nodes, "_call_llm", fake_call_llm)
+    res = build_graph().invoke({})
+    assert roles_called == ["detective", "remediation", "verifier"], f"Unexpected order: {roles_called}"
+    assert res["continue_search"] is False
+    assert res["root_cause_report"]["status"] == "resolved"
 
 
 def test_verifier_policy_overrides(monkeypatch):
