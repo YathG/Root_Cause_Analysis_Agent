@@ -124,6 +124,38 @@ def test_blast_radius_and_grounding(monkeypatch):
     assert bad_tbl["all_passed"] is False
 
 
+    state["fix_proposal"]["before"] = ""
+    no_patch = nodes._ground_evidence(state, source_code='40: x = 1')
+    assert no_patch["fix_snippet_matches_code"] is None
+    assert no_patch["all_passed"] is False  # because table was still nonexistent
+
+    state["root_cause_report"]["origin"]["table"] = "silver.slv_products"
+    no_patch_ok = nodes._ground_evidence(state, source_code='40: x = 1')
+    assert no_patch_ok["fix_snippet_matches_code"] is None
+    assert no_patch_ok["all_passed"] is True
+
+
+def test_shared_stage_run_id_prioritizes_matching_table(monkeypatch):
+    lineage = [
+        {"batch_id": "b1", "stage_run_id": "s_gold", "artifact_id": "a_g", "upstream_tables": ["silver.slv_brands", "silver.slv_category", "silver.slv_products"], "downstream_table": "gold.gld_products"},
+        {"batch_id": "b1", "stage_run_id": "s_slv", "artifact_id": "a_sb", "upstream_tables": ["bronze.brz_brands"], "downstream_table": "silver.slv_brands"},
+        {"batch_id": "b1", "stage_run_id": "s_slv", "artifact_id": "a_sc", "upstream_tables": ["bronze.brz_category"], "downstream_table": "silver.slv_category"},
+        {"batch_id": "b1", "stage_run_id": "s_slv", "artifact_id": "a_sp", "upstream_tables": ["bronze.brz_products"], "downstream_table": "silver.slv_products"},
+    ]
+    monkeypatch.setattr(nodes, "get_adapter", lambda: _make_fake_adapter(lineage=lineage))
+
+    state = {
+        "incident": {"batch_id": "b1", "pipeline_name": "gold_products_pipeline"},
+        "current_lineage": lineage[0],
+        "lineage_queue": [],
+        "visited_stage_runs": ["s_gold:gold.gld_products"],
+    }
+    queue, visited = nodes._discover_upstream(state)
+    queued_tables = [item["downstream_table"] for item in queue]
+    assert queued_tables == ["silver.slv_products", "silver.slv_brands", "silver.slv_category"]
+    assert "s_slv:silver.slv_products" in visited
+
+
 def test_verifier_policy_overrides(monkeypatch):
     monkeypatch.setenv("RCA_MOCK_MODE", "true")
     lineage = [
@@ -189,7 +221,10 @@ def test_full_three_agent_graph_mock_mode(monkeypatch):
     assert result["verification"]["verdict"] == "verified"
     assert result["verification"]["blast_radius"] == ["gold.gld_products"]
     assert result["verification"]["grounding"]["all_passed"] is True
-    assert set(result["visited_stage_runs"]) == {"s_gold", "s_silver"}
+    assert set(result["visited_stage_runs"]) == {
+        "s_gold:gold.gld_products",
+        "s_silver:silver.slv_products",
+    }
 
 
 def test_call_llm_uses_system_and_user_messages(monkeypatch):

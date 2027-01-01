@@ -1224,8 +1224,15 @@ def render_investigation_page():
         # --- Column 1: Agent 1 (Detective) ---
         with c_det:
             origin = rc.get("origin") or {}
-            rc_status = str(rc.get("status") or "resolved").upper()
-            rc_tag = "tag-success" if rc_status == "RESOLVED" else "tag-warning"
+            raw_rc_status = str(rc.get("status") or "resolved").upper()
+            ver_verdict_chk = str(ver.get("verdict") or "").upper()
+            # Avoid showing green RESOLVED if Verifier flagged NEEDS REVIEW / INSUFFICIENT EVIDENCE
+            if raw_rc_status == "RESOLVED" and ver_verdict_chk in ("NEEDS_REVIEW", "INSUFFICIENT_EVIDENCE"):
+                rc_status = "PARTIAL"
+                rc_tag = "tag-warning"
+            else:
+                rc_status = raw_rc_status
+                rc_tag = "tag-success" if rc_status == "RESOLVED" else "tag-warning"
             rc_summary = _html.escape(str(rc.get("summary") or rc.get("definitive_hypothesis") or "Diagnosis completed."))
             rc_body = _html.escape(str(rc.get("root_cause") or rc.get("reason") or ""))
             origin_tbl = _html.escape(str(origin.get("table") or rc.get("root_cause_table") or "N/A"))
@@ -1271,7 +1278,12 @@ def render_investigation_page():
             before_code = str(fix.get("before") or "").strip()
             after_code = str(fix.get("after") or "").strip()
 
-            loc_label = f"{fix_file} · {fix_loc}" if fix_loc else fix_file
+            loc_block = (
+                f"<div style='margin-top:8px;padding:6px 9px;background:#F1F5F9;border-radius:6px;font-size:11px;color:#334155;overflow-wrap:break-word;line-height:1.45;'>"
+                f"<div style='font-family:monospace;font-weight:600;'>{fix_file}</div>"
+                + (f"<div style='color:#475569;margin-top:2px;'>{fix_loc}</div>" if fix_loc else "")
+                + "</div>"
+            )
             diff_html = ""
             if before_code or after_code:
                 b_line = (
@@ -1297,7 +1309,7 @@ def render_investigation_page():
                 f'<span style="font-size:14px;font-weight:700;color:#0F172A;">Remediation — Fix</span>'
                 f'<span class="status-tag tag-neutral" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">{fix_action}</span></div>'
                 f'<div style="font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.4;">{fix_summary}</div>'
-                f'<div style="margin-top:8px;padding:4px 8px;background:#F1F5F9;border-radius:6px;font-size:11px;color:#334155;font-family:monospace;word-break:break-all;">{loc_label}</div>'
+                f'{loc_block}'
                 f'{diff_html}'
                 f'<div style="margin-top:8px;padding:4px 8px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;font-size:11.5px;color:#334155;display:inline-block;">'
                 f'Re-run stages: <b>{rerun_text}</b></div>'
@@ -1320,7 +1332,13 @@ def render_investigation_page():
             decision_label = str(ver.get("decision") or "require_human_approval").replace("_", " ").title()
             grounding = ver.get("grounding") or {}
             g1 = "✅" if grounding.get("origin_table_exists", True) else "❌"
-            g2 = "✅" if grounding.get("fix_snippet_matches_code", True) else "❌"
+            snippet_match = grounding.get("fix_snippet_matches_code")
+            if snippet_match is True:
+                g2_html = "✅ Code snippet matches file"
+            elif snippet_match is False:
+                g2_html = "❌ Code snippet mismatch"
+            else:
+                g2_html = "➖ No code patch proposed (data/config action)"
             blast = ver.get("blast_radius") or []
             blast_html = (
                 "".join(
@@ -1356,7 +1374,7 @@ def render_investigation_page():
                 f'<span class="status-tag {r_tag}">{risk.title()} Risk</span>'
                 f'<span class="status-tag tag-neutral" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">{_html.escape(decision_label)}</span></div>'
                 f'<div style="font-size:12px;color:#334155;margin-bottom:3px;">{g1} Origin table verified</div>'
-                f'<div style="font-size:12px;color:#334155;margin-bottom:8px;">{g2} Code snippet matches file</div>'
+                f'<div style="font-size:12px;color:#334155;margin-bottom:8px;">{g2_html}</div>'
                 f'<div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:4px;">Blast Radius</div>'
                 f'<div>{blast_html}</div>'
                 f'{sql_html}{notes_html}</div>',

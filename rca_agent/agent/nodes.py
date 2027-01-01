@@ -313,21 +313,44 @@ def _call_llm(
     )
     return response.choices[0].message.content or "", "live"
 
+# Helper: Build a unique node key so tables sharing one stage_run_id are not skipped
+def _lineage_node_key(lineage: dict | None, fallback_stage_run_id: str | None = None) -> str:
+    if lineage:
+        s_run = lineage.get("stage_run_id") or fallback_stage_run_id or ""
+        tbl = lineage.get("downstream_table") or ""
+        return f"{s_run}:{tbl}" if tbl else s_run
+    return fallback_stage_run_id or ""
+
+# Helper: Extract dataset keyword(s) from pipeline name to prioritize relevant upstream tables
+def _incident_keywords(incident: dict | None) -> set[str]:
+    if not incident:
+        return set()
+    pipe = str(incident.get("pipeline_name") or "").lower()
+    ignore = {"bronze", "silver", "gold", "pipeline", "dim", "fact", "ecommerce", "load", "run"}
+    return {tok for tok in re.split(r"[^a-z0-9]+", pipe) if tok and tok not in ignore and len(tok) > 2}
+
 # Helper: Discover unvisited upstream lineage records without mutating state
 def _discover_upstream(state: dict) -> tuple:
     queue = list(state.get("lineage_queue") or [])
     visited = set(state.get("visited_stage_runs") or [])
     current_lineage = state.get("current_lineage")
-    batch_id = state["incident"]["batch_id"]
+    incident = state.get("incident") or {}
+    batch_id = incident["batch_id"]
+    keywords = _incident_keywords(incident)
 
     if current_lineage:
-        for table in current_lineage.get("upstream_tables", []):
+        upstream_tables = list(current_lineage.get("upstream_tables", []))
+        # Prioritize upstream tables matching the incident dataset (e.g. "products" -> slv_products)
+        upstream_tables.sort(
+            key=lambda tbl: 0 if any(kw in str(tbl).lower() for kw in keywords) else 1
+        )
+        for table in upstream_tables:
             next_lineages = get_upstream_lineage(table, batch_id)
             for next_lineage in next_lineages:
-                next_stage_run = next_lineage.get("stage_run_id")
-                if next_stage_run and next_stage_run not in visited:
+                node_key = _lineage_node_key(next_lineage)
+                if node_key and node_key not in visited:
                     queue.append(next_lineage)
-                    visited.add(next_stage_run)
+                    visited.add(node_key)
 
     return queue, list(visited)
 
@@ -363,6 +386,7 @@ def find_incident(state: dict) -> dict:
     print(f"[Agent Node] Incident detected: Type={incident_type}, StageRunID={stage_run_id}")
     print(f"[Agent Node] Lineage found: {lineage}")
 
+    start_key = _lineage_node_key(lineage, fallback_stage_run_id=stage_run_id)
     return {
         "incident": incident,
         "incident_type": incident_type,
@@ -370,7 +394,7 @@ def find_incident(state: dict) -> dict:
         "current_lineage": lineage,
         "lineage_queue": [],
         "evidence": [],
-        "visited_stage_runs": [stage_run_id]
+        "visited_stage_runs": [start_key]
     }
 
 def investigate(state: dict) -> dict:
@@ -409,6 +433,11 @@ def investigate(state: dict) -> dict:
         "- Copy origin.pipeline, origin.stage, origin.table, and origin.columns VERBATIM "
         "from the provided JSON evidence. Never invent or paraphrase identifiers.\n"
         "- Distinguish symptoms from root causes (e.g., Gold empty/negative rows caused by Silver/Bronze).\n"
+        "- If the root cause appears to be in an upstream stage (e.g., Silver), set origin.table, "
+        "origin.pipeline, and origin.stage to that upstream table/stage — not the Gold symptom table.\n"
+        "- Ignore unrelated PySpark inferSchema type differences (e.g., FloatType vs DoubleType, "
+        "StringType vs LongType) unless they directly affect the incident's failing column.\n"
+        "- Never claim upstream visibility is missing if upstream lineage records exist in Collected Evidence.\n"
         "- Set status=\"resolved\" immediately when the current stage clearly caused the issue "
         "(e.g., explicit runtime/SQL exception or missing-column error).\n"
         "- Set status=\"investigating\" ONLY when upstream stages are available AND the issue may have originated there.\n"
@@ -565,9 +594,10 @@ def _ground_evidence(state: dict, source_code: str | None = None) -> dict:
         norm_before = re.sub(r"\s+", " ", before_snippet)
         fix_snippet_matches_code = norm_before in norm_code
     else:
-        fix_snippet_matches_code = True
+        # None = no code snippet proposed (or source unavailable) — avoid misleading green checkmark
+        fix_snippet_matches_code = None
 
-    all_passed = origin_table_exists and fix_snippet_matches_code
+    all_passed = origin_table_exists and (fix_snippet_matches_code is not False)
     return {
         "origin_table_exists": origin_table_exists,
         "fix_snippet_matches_code": fix_snippet_matches_code,
@@ -585,11 +615,39 @@ def propose_fix(state: dict) -> dict:
     pipeline_name = origin.get("pipeline") or incident.get("pipeline_name")
     table_name = origin.get("table")
     source_file = _find_source_file(evidence, pipeline_name=pipeline_name, table_name=table_name)
-    source_code = get_adapter().get_source_code(source_file, pipeline_name=pipeline_name)
+    adapter = get_adapter()
+    source_code = adapter.get_source_code(source_file, pipeline_name=pipeline_name)
+
+    code_blocks = []
+    if source_code:
+        code_blocks.append(f"Primary Source File ({source_file or 'matched from pipeline_name'}):\n{source_code}")
+
+    # If origin is Gold (often a pass-through), also attach the matching upstream Silver file if logged
+    if (origin.get("stage") == "gold") or (source_file and source_file.endswith("/gold.py")):
+        keywords = _incident_keywords(incident)
+        upstream_file = None
+        for stage_ctx in evidence:
+            for entry in stage_ctx.get("lineage") or []:
+                d_tbl = str(entry.get("downstream_table") or "")
+                s_file = entry.get("source_file")
+                if (
+                    s_file
+                    and s_file != source_file
+                    and s_file.endswith("/silver.py")
+                    and (not keywords or any(kw in d_tbl.lower() for kw in keywords))
+                ):
+                    upstream_file = s_file
+                    break
+            if upstream_file:
+                break
+        if upstream_file:
+            up_code = adapter.get_source_code(upstream_file)
+            if up_code:
+                code_blocks.append(f"Upstream Source File ({upstream_file}):\n{up_code}")
 
     code_section = (
-        f"Source File ({source_file or 'matched from pipeline_name'}):\n{source_code}"
-        if source_code
+        "\n\n".join(code_blocks)
+        if code_blocks
         else "Source File: NOT AVAILABLE — do not invent code; leave before/after empty and suggest a data/config action."
     )
 
