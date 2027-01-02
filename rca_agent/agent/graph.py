@@ -7,6 +7,7 @@ from rca_agent.agent.nodes import (
     propose_fix,
     verify,
     route,
+    route_after_find_incident,
     route_after_move,
 )
 
@@ -29,8 +30,15 @@ def build_graph() -> StateGraph:
     # 2. Setup entrypoint
     builder.set_entry_point("find_incident")
 
-    # 3. Add edges (Agent 1: Detective loop)
-    builder.add_edge("find_incident", "investigate")
+    # 3. Exit cleanly when no incident is found; otherwise enter Detective loop
+    builder.add_conditional_edges(
+        "find_incident",
+        route_after_find_incident,
+        {
+            "investigate": "investigate",
+            "__end__": END,
+        }
+    )
     
     # Conditional edge from investigate: continue upstream or hand off to Remediation
     builder.add_conditional_edges(

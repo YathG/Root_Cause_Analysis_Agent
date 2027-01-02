@@ -1,20 +1,29 @@
 import os
 import sys
 
+# Package root directory (two levels up from rca_agent/config/settings.py)
+_PACKAGE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 # Simple dotenv parser to load .env variables if present
-def load_dotenv(dotenv_path=".env"):
-    if os.path.exists(dotenv_path):
-        with open(dotenv_path, "r") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    key, val = line.split("=", 1)
-                    key = key.strip()
-                    val = val.strip().strip('"').strip("'")
-                    if key not in os.environ:
-                        os.environ[key] = val
+def load_dotenv(dotenv_path=None):
+    candidates = [dotenv_path] if dotenv_path else [
+        os.path.join(os.getcwd(), ".env"),
+        os.path.join(_PACKAGE_ROOT, ".env"),
+    ]
+    for path in candidates:
+        if path and os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        key, val = line.split("=", 1)
+                        key = key.strip()
+                        val = val.strip().strip('"').strip("'")
+                        if key not in os.environ:
+                            os.environ[key] = val
+            break
 
 # Load .env file at startup
 load_dotenv()
@@ -26,6 +35,10 @@ class Settings:
         self.load_yaml()
 
     def _find_config_path(self):
+        # Allow explicit override via env var
+        env_cfg = os.environ.get("RCA_CONFIG_PATH")
+        if env_cfg and os.path.exists(env_cfg):
+            return env_cfg
         # Look in current directory and parent directories
         current = os.getcwd()
         for _ in range(3):
@@ -33,6 +46,10 @@ class Settings:
             if os.path.exists(candidate):
                 return candidate
             current = os.path.dirname(current)
+        # Fallback to package root (safe when invoked from another cwd)
+        pkg_candidate = os.path.join(_PACKAGE_ROOT, "config.yaml")
+        if os.path.exists(pkg_candidate):
+            return pkg_candidate
         return "config.yaml"
 
     def load_yaml(self):
@@ -118,7 +135,7 @@ class Settings:
 
         if self.is_local:
             local_cfg = self.config_data.get("local", {})
-            return local_cfg.get("logs_dir", "./data/RCA_Logging_Artifacts").replace("\\", "/")
+            return local_cfg.get("logs_dir", "./RCA_Logging_Artifacts").replace("\\", "/")
         elif self.is_fabric:
             fabric_cfg = self.config_data.get("fabric", {})
             return fabric_cfg.get("logs_base_path", "").replace("\\", "/")
@@ -156,13 +173,29 @@ class Settings:
 
     @property
     def openrouter_base_url(self) -> str:
+        env_val = os.environ.get("OPENROUTER_BASE_URL") or os.environ.get("RCA_LLM_BASE_URL")
+        if env_val:
+            return env_val
         llm_cfg = self.config_data.get("llm", {})
         return llm_cfg.get("base_url", "https://openrouter.ai/api/v1")
 
     @property
     def llm_model(self) -> str:
+        env_val = os.environ.get("RCA_LLM_MODEL")
+        if env_val:
+            return env_val
         llm_cfg = self.config_data.get("llm", {})
         return llm_cfg.get("model", "poolside/laguna-xs.2:free")
+
+    @property
+    def llm_reasoning_enabled(self) -> bool:
+        env_val = os.environ.get("RCA_LLM_REASONING")
+        if env_val is not None:
+            return env_val.strip().lower() in ("1", "true", "yes", "on")
+        llm_cfg = self.config_data.get("llm", {})
+        if "reasoning_enabled" in llm_cfg:
+            return bool(llm_cfg["reasoning_enabled"])
+        return "openrouter.ai" in (self.openrouter_base_url or "").lower()
 
     @property
     def llm_mock_mode(self) -> bool:

@@ -1,13 +1,20 @@
 from typing import TypedDict
 
-class PipelineState(TypedDict):
+class PipelineState(TypedDict, total=False):
     """
     Represents the state of the Root Cause Analysis (RCA) pipeline investigation.
     """
+    # Optional target run identifier (aliases batch_id) to scope telemetry lookups
+    run_id: str | None
+
+    # Optional pre-fetched telemetry payload (e.g. from aXet SQL Query nodes).
+    # Accepts either a grouped dict by category or a flat list of event/SQL rows.
+    telemetry_events: dict | list | None
+
     # Incident metadata (e.g. details of the failed stage run or anomalous KPI)
     incident: dict
 
-    # 'failure' or 'anomaly'
+    # 'failure', 'anomaly', or 'none'
     incident_type: str
 
     # The stage run ID currently being investigated

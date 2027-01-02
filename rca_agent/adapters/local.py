@@ -1,39 +1,22 @@
-import json
 import os
 import uuid
 
 from rca_agent.adapters.base import BasePlatformAdapter
-from rca_agent.config import settings
+from rca_agent.observability.store import LocalJsonTelemetryStore
 
 
 class LocalAdapter(BasePlatformAdapter):
     """Reads telemetry logs and source files from the local workspace."""
 
+    def __init__(self, store: LocalJsonTelemetryStore | None = None):
+        self._store = store or LocalJsonTelemetryStore()
+
     @property
     def name(self) -> str:
         return "local"
 
-    def _get_logs_dir(self) -> str:
-        return os.path.join(settings.logs_base_path, "logs").replace("\\", "/")
-
     def load_events(self, folder_name: str) -> list[dict]:
-        folder_path = os.path.join(self._get_logs_dir(), folder_name).replace("\\", "/")
-        artifacts: list[dict] = []
-
-        if not os.path.exists(folder_path):
-            return artifacts
-
-        for file_name in os.listdir(folder_path):
-            if not file_name.endswith(".json"):
-                continue
-            file_path = os.path.join(folder_path, file_name)
-            try:
-                with open(file_path, "r", encoding="utf-8") as fh:
-                    artifacts.append(json.load(fh))
-            except Exception as exc:
-                print(f"[LocalAdapter] Error loading {file_name}: {exc}")
-
-        return artifacts
+        return self._store.get_events(folder_name)
 
     def _fallback_source_path(self, pipeline_name: str | None) -> str | None:
         if not pipeline_name:

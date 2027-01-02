@@ -52,7 +52,7 @@ DATE_SCHEMA = StructType([
 def load_bronze_brands(spark: SparkSession, source_path: str, target_table: str, schema: StructType, delimiter: str = ","):
     df = spark.read.option("header", "true").option("delimiter", delimiter).schema(schema).csv(source_path)
     df = df.withColumn("_source_file", F.col("_metadata.file_path")) \
-           .withColumn("ingested_at", F.current_timestamp())
+           .withColumn("_ingested_at", F.current_timestamp())
     df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(target_table)
     return df
 

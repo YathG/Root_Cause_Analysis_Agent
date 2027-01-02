@@ -1,26 +1,17 @@
-import os
-import json
-import uuid
-from datetime import datetime
-from rca_agent.config import settings
+from datetime import datetime, timezone
+from rca_agent.observability.store import get_telemetry_store
+
+def _utc_timestamp() -> str:
+    """Returns a timezone-aware ISO-8601 UTC timestamp string."""
+    return datetime.now(timezone.utc).isoformat()
 
 def write_json_event(folder: str, event: dict) -> str:
     """
-    Writes a dictionary as a JSON event file to settings.logs_base_path/folder.
-    Creates directories if they do not exist.
-    Returns the path to the written file.
+    Persists a telemetry event via the active TelemetryStore (LocalJsonTelemetryStore
+    by default, writing to settings.logs_base_path/folder).
+    Returns the path or identifier of the written event.
     """
-    base_path = settings.logs_base_path
-    full_folder = os.path.join(base_path, folder).replace("\\", "/")
-    os.makedirs(full_folder, exist_ok=True)
-    
-    file_name = f"{uuid.uuid4()}.json"
-    file_path = os.path.join(full_folder, file_name).replace("\\", "/")
-    
-    with open(file_path, "w") as f:
-        json.dump(event, f, indent=4, default=str)
-        
-    return file_path
+    return get_telemetry_store().write_event(folder, event)
 
 # Stores Execution Metadata
 def log_execution_event(
@@ -36,11 +27,12 @@ def log_execution_event(
     source_file=None
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "execution",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "pipeline_name": pipeline_name,
         "stage_name": stage_name,
         "status": status,
@@ -64,11 +56,12 @@ def log_schema_event(
     type_changes
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "schema_drift",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "pipeline_name": pipeline_name,
         "stage_name": stage_name,
         "expected_schema": expected_schema,
@@ -91,11 +84,12 @@ def log_validation_event(
     details=None
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "validation",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "pipeline_name": pipeline_name,
         "stage_name": stage_name,
         "validation_type": validation_type,
@@ -112,14 +106,19 @@ def log_lineage_event(
     upstream_tables,
     downstream_table,
     operation,
-    source_file=None
+    source_file=None,
+    pipeline_name=None,
+    stage_name=None
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "lineage",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
+        "pipeline_name": pipeline_name,
+        "stage_name": stage_name,
         "upstream_tables": upstream_tables,
         "downstream_table": downstream_table,
         "operation": operation,
@@ -137,11 +136,12 @@ def log_anomaly_event(
     anomaly_details
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "anomaly",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "pipeline_name": pipeline_name,
         "stage_name": stage_name,
         "anomaly_type": anomaly_type,
@@ -159,11 +159,12 @@ def log_repair_attempt(
     status
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "repair_attempt",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "repair_type": repair_type,
         "target_stage": target_stage,
         "repair_details": repair_details,
@@ -181,15 +182,18 @@ def quarantine_record(
     error_type,
     raw_record,
     repair_attempted,
-    repair_status
+    repair_status,
+    stage_name=None
 ):
     event = {
+        "run_id": batch_id,
         "batch_id": batch_id,
         "stage_run_id": stage_run_id,
         "artifact_id": artifact_id,
         "event_type": "quarantine_record",
-        "timestamp": str(datetime.now()),
+        "timestamp": _utc_timestamp(),
         "pipeline_name": pipeline_name,
+        "stage_name": stage_name,
         "source_file": source_file,
         "error_type": error_type,
         "raw_record": raw_record,

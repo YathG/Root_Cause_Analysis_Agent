@@ -2,13 +2,36 @@ import os
 import re
 import json
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from openai import OpenAI
 
 from rca_agent.adapters import get_adapter
 from rca_agent.config import settings
+from rca_agent.observability.store import InMemoryTelemetryStore, _matches_run_id
 
-# Helper: Get OpenRouter Client
+# Helper: Parse legacy space-separated or ISO-8601 timestamps into a comparable UTC float
+def _timestamp_sort_key(ts) -> float:
+    if not ts:
+        return 0.0
+    text = str(ts).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                dt = None
+        if dt is None:
+            return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+# Helper: Get OpenRouter / OpenAI-compatible Client
 def _get_client() -> OpenAI:
     api_key = settings.openrouter_api_key
     if not api_key:
@@ -21,31 +44,71 @@ def _get_client() -> OpenAI:
         api_key=api_key
     )
 
-# Helper: Load all JSON events for a telemetry category via the active platform adapter
-def load_folder(folder_name: str) -> list:
-    return get_adapter().load_events(folder_name)
+# Helper: Load all JSON events for a telemetry category from injected payload or active adapter
+def load_folder(
+    folder_name: str,
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> list:
+    if telemetry_events is not None:
+        store = InMemoryTelemetryStore.from_payload(telemetry_events)
+        return store.get_events(folder_name, run_id=run_id)
+    events = get_adapter().load_events(folder_name)
+    if run_id:
+        return [ev for ev in events if _matches_run_id(ev, run_id)]
+    return events
 
 # Helper: Get latest failure
-def get_latest_failure() -> dict:
-    execution_logs = load_folder("execution")
+def get_latest_failure(
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> dict:
+    execution_logs = load_folder("execution", telemetry_events=telemetry_events, run_id=run_id)
     failures = [x for x in execution_logs if x.get("status") == "FAILED"]
     if not failures:
         return None
-    return max(failures, key=lambda x: x["timestamp"])
+    return max(failures, key=lambda x: _timestamp_sort_key(x.get("timestamp")))
 
 # Helper: Get latest anomaly
-def get_latest_anomaly() -> dict:
-    anomalies_logs = load_folder("anomalies")
+def get_latest_anomaly(
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> dict:
+    anomalies_logs = load_folder("anomalies", telemetry_events=telemetry_events, run_id=run_id)
     if not anomalies_logs:
         return None
-    return max(anomalies_logs, key=lambda x: x["timestamp"])
+    return max(anomalies_logs, key=lambda x: _timestamp_sort_key(x.get("timestamp")))
+
+# Helper: Filter events by artifact_id when sibling tables share one stage_run_id
+def _scope_by_artifact(events: list, artifact_id: str | None) -> list:
+    if not artifact_id:
+        return events
+    matched = [ev for ev in events if ev.get("artifact_id") == artifact_id]
+    return matched if matched else events
 
 # Helper: Get stage run context
-def get_stage_context(stage_run_id: str) -> dict:
-    execution = [x for x in load_folder("execution") if x.get("stage_run_id") == stage_run_id]
-    schema = [x for x in load_folder("schema") if x.get("stage_run_id") == stage_run_id]
-    anomalies = [x for x in load_folder("anomalies") if x.get("stage_run_id") == stage_run_id]
-    lineage = [x for x in load_folder("lineage") if x.get("stage_run_id") == stage_run_id]
+def get_stage_context(
+    stage_run_id: str,
+    artifact_id: str | None = None,
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> dict:
+    execution = _scope_by_artifact(
+        [x for x in load_folder("execution", telemetry_events=telemetry_events, run_id=run_id) if x.get("stage_run_id") == stage_run_id],
+        artifact_id,
+    )
+    schema = _scope_by_artifact(
+        [x for x in load_folder("schema", telemetry_events=telemetry_events, run_id=run_id) if x.get("stage_run_id") == stage_run_id],
+        artifact_id,
+    )
+    anomalies = _scope_by_artifact(
+        [x for x in load_folder("anomalies", telemetry_events=telemetry_events, run_id=run_id) if x.get("stage_run_id") == stage_run_id],
+        artifact_id,
+    )
+    lineage = _scope_by_artifact(
+        [x for x in load_folder("lineage", telemetry_events=telemetry_events, run_id=run_id) if x.get("stage_run_id") == stage_run_id],
+        artifact_id,
+    )
 
     return {
         "execution": execution,
@@ -55,19 +118,30 @@ def get_stage_context(stage_run_id: str) -> dict:
     }
 
 # Helper: Get lineage record
-def get_lineage_record(stage_run_id: str, artifact_id: str) -> dict:
-    lineage_logs = load_folder("lineage")
+def get_lineage_record(
+    stage_run_id: str,
+    artifact_id: str,
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> dict:
+    lineage_logs = load_folder("lineage", telemetry_events=telemetry_events, run_id=run_id)
     for log in lineage_logs:
         if log.get("stage_run_id") == stage_run_id and log.get("artifact_id") == artifact_id:
             return log
     return None
 
 # Helper: Find upstream lineage
-def get_upstream_lineage(upstream_table: str, batch_id: str) -> list:
-    lineage_logs = load_folder("lineage")
+def get_upstream_lineage(
+    upstream_table: str,
+    batch_id: str,
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> list:
+    lineage_logs = load_folder("lineage", telemetry_events=telemetry_events, run_id=run_id)
     matches = []
     for log in lineage_logs:
-        if log.get("batch_id") == batch_id and log.get("downstream_table") == upstream_table:
+        log_run = log.get("batch_id") or log.get("run_id")
+        if log_run == batch_id and log.get("downstream_table") == upstream_table:
             matches.append(log)
     return matches
 
@@ -310,11 +384,13 @@ def _call_llm(
     messages.append({"role": "user", "content": prompt})
 
     client = _get_client()
-    response = client.chat.completions.create(
-        model=settings.llm_model,
-        messages=messages,
-        extra_body={"reasoning": {"enabled": True}}
-    )
+    request_kwargs = {
+        "model": settings.llm_model,
+        "messages": messages,
+    }
+    if settings.llm_reasoning_enabled:
+        request_kwargs["extra_body"] = {"reasoning": {"enabled": True}}
+    response = client.chat.completions.create(**request_kwargs)
     return response.choices[0].message.content or "", "live"
 
 # Helper: Build a unique node key so tables sharing one stage_run_id are not skipped
@@ -339,7 +415,9 @@ def _discover_upstream(state: dict) -> tuple:
     visited = set(state.get("visited_stage_runs") or [])
     current_lineage = state.get("current_lineage")
     incident = state.get("incident") or {}
-    batch_id = incident["batch_id"]
+    telemetry_events = state.get("telemetry_events")
+    run_id = state.get("run_id")
+    batch_id = incident.get("batch_id") or incident.get("run_id") or run_id
     keywords = _incident_keywords(incident)
 
     if current_lineage:
@@ -349,7 +427,12 @@ def _discover_upstream(state: dict) -> tuple:
         matching = [tbl for tbl in upstream_tables if any(kw in str(tbl).lower() for kw in keywords)]
         selected_tables = matching if matching else upstream_tables
         for table in selected_tables:
-            next_lineages = get_upstream_lineage(table, batch_id)
+            next_lineages = get_upstream_lineage(
+                table,
+                batch_id,
+                telemetry_events=telemetry_events,
+                run_id=run_id,
+            )
             for next_lineage in next_lineages:
                 node_key = _lineage_node_key(next_lineage)
                 if node_key and node_key not in visited:
@@ -364,28 +447,68 @@ def _discover_upstream(state: dict) -> tuple:
 
 def find_incident(state: dict) -> dict:
     print("[Agent Node] Finding latest incident...")
-    failure = get_latest_failure()
-    anomaly = get_latest_anomaly()
+    telemetry_events = state.get("telemetry_events")
+    run_id = state.get("run_id")
+    provided_incident = state.get("incident")
 
-    if failure and anomaly:
-        if failure["timestamp"] > anomaly["timestamp"]:
+    if provided_incident:
+        incident = dict(provided_incident)
+        if incident.get("run_id") and not incident.get("batch_id"):
+            incident["batch_id"] = incident["run_id"]
+        elif incident.get("batch_id") and not incident.get("run_id"):
+            incident["run_id"] = incident["batch_id"]
+        incident_type = state.get("incident_type") or (
+            "failure" if incident.get("status") == "FAILED" else "anomaly"
+        )
+    else:
+        failure = get_latest_failure(telemetry_events=telemetry_events, run_id=run_id)
+        anomaly = get_latest_anomaly(telemetry_events=telemetry_events, run_id=run_id)
+
+        if failure and anomaly:
+            if _timestamp_sort_key(failure.get("timestamp")) > _timestamp_sort_key(anomaly.get("timestamp")):
+                incident = failure
+                incident_type = "failure"
+            else:
+                incident = anomaly
+                incident_type = "anomaly"
+        elif failure:
             incident = failure
             incident_type = "failure"
-        else:
+        elif anomaly:
             incident = anomaly
             incident_type = "anomaly"
-    elif failure:
-        incident = failure
-        incident_type = "failure"
-    elif anomaly:
-        incident = anomaly
-        incident_type = "anomaly"
-    else:
-        raise Exception("No failures or anomalies found in telemetry logs.")
+        else:
+            print("[Agent Node] No failures or anomalies found in telemetry logs.")
+            return {
+                "incident": {},
+                "incident_type": "none",
+                "current_stage_run_id": "",
+                "current_lineage": {},
+                "lineage_queue": [],
+                "evidence": [],
+                "visited_stage_runs": [],
+                "continue_search": False,
+                "diagnosis": "No failures or anomalies found in telemetry logs.",
+                "root_cause_report": {
+                    "status": "no_incident",
+                    "summary": "No failures or anomalies detected in telemetry logs.",
+                    "root_cause": None,
+                    "evidence": [],
+                    "origin": None,
+                },
+                "fix_proposal": {},
+                "verification": {},
+                "llm_mode": "mock" if settings.llm_mock_mode else "none",
+            }
 
     stage_run_id = incident["stage_run_id"]
     artifact_id = incident["artifact_id"]
-    lineage = get_lineage_record(stage_run_id, artifact_id)
+    lineage = get_lineage_record(
+        stage_run_id,
+        artifact_id,
+        telemetry_events=telemetry_events,
+        run_id=run_id,
+    )
     
     print(f"[Agent Node] Incident detected: Type={incident_type}, StageRunID={stage_run_id}")
     print(f"[Agent Node] Lineage found: {lineage}")
@@ -403,9 +526,17 @@ def find_incident(state: dict) -> dict:
 
 def investigate(state: dict) -> dict:
     stage_run_id = state["current_stage_run_id"]
+    current_lineage = state.get("current_lineage") or {}
+    incident = state.get("incident") or {}
+    artifact_id = current_lineage.get("artifact_id") or incident.get("artifact_id")
     print(f"[Agent Node] Investigating Stage Run ID: {stage_run_id}...")
     
-    context = get_stage_context(stage_run_id)
+    context = get_stage_context(
+        stage_run_id,
+        artifact_id=artifact_id,
+        telemetry_events=state.get("telemetry_events"),
+        run_id=state.get("run_id"),
+    )
     evidence = state["evidence"] + [context]
 
     # Expand upstream lineage once per node so we can tell the LLM if more stages exist
@@ -558,12 +689,20 @@ def _find_source_file(
     return None
 
 # Helper: Walk lineage downstream (reverse BFS) to compute blast radius
-def _compute_blast_radius(root_table: str | None, batch_id: str | None = None) -> list[str]:
+def _compute_blast_radius(
+    root_table: str | None,
+    batch_id: str | None = None,
+    telemetry_events: dict | list | None = None,
+    run_id: str | None = None,
+) -> list[str]:
     if not root_table:
         return []
-    lineage_logs = load_folder("lineage")
+    lineage_logs = load_folder("lineage", telemetry_events=telemetry_events, run_id=run_id)
     if batch_id:
-        batch_logs = [log for log in lineage_logs if log.get("batch_id") == batch_id]
+        batch_logs = [
+            log for log in lineage_logs
+            if (log.get("batch_id") or log.get("run_id")) == batch_id
+        ]
         if batch_logs:
             lineage_logs = batch_logs
 
@@ -733,7 +872,12 @@ def verify(state: dict) -> dict:
     source_code = get_adapter().get_source_code(source_file, pipeline_name=pipeline_name)
 
     grounding = _ground_evidence(state, source_code=source_code)
-    blast_radius = _compute_blast_radius(root_table, batch_id=incident.get("batch_id"))
+    blast_radius = _compute_blast_radius(
+        root_table,
+        batch_id=incident.get("batch_id") or incident.get("run_id"),
+        telemetry_events=state.get("telemetry_events"),
+        run_id=state.get("run_id"),
+    )
 
     system_prompt = (
         "You are a senior DataOps Verifier Agent.\n"
@@ -804,6 +948,12 @@ def verify(state: dict) -> dict:
         "verification": verification,
         "llm_mode": llm_mode,
     }
+
+def route_after_find_incident(state: dict) -> str:
+    # Router node function for conditional edges after find_incident
+    if state.get("incident_type") == "none" or not state.get("incident"):
+        return "__end__"
+    return "investigate"
 
 def route(state: dict) -> str:
     # Router node function for conditional edges after investigate

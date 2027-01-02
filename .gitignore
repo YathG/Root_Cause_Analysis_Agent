@@ -3,7 +3,10 @@ data/
 spark-warehouse/
 metastore_db/
 derby.log
-*.json
+RCA_Logging_Artifacts/logs/
+RCA_Logging_Artifacts/quarantine/
+RCA_Logging_Artifacts/repairs/
+RCA_Logging_Artifacts/configs/
 
 # Environment variables & secrets
 .env

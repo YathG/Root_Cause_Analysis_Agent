@@ -1,0 +1,7 @@
+# Lightweight dependencies for the LangGraph RCA Agent runtime (e.g. aXet.flows Python Agent)
+# Excludes PySpark, Streamlit, Plotly, and pytest to fit constrained memory/timeout budgets.
+langgraph>=0.0.1
+langchain-core>=0.1.0
+openai>=1.0.0
+pyyaml>=6.0
+python-dotenv>=1.0.0
