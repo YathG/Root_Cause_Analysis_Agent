@@ -1,9 +1,12 @@
 from abc import ABC, abstractmethod
 import json
+import logging
 import os
 import uuid
 
 from rca_agent.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Maps event_type values and folder names to canonical read categories
 _CATEGORY_MAP = {
@@ -110,8 +113,8 @@ class LocalJsonTelemetryStore(TelemetryStore):
                     event = json.load(fh)
                 if isinstance(event, dict) and _matches_run_id(event, run_id):
                     artifacts.append(event)
-            except Exception as exc:
-                print(f"[LocalJsonTelemetryStore] Error loading {file_name}: {exc}")
+            except Exception:
+                logger.warning("Error loading local telemetry file")
 
         return artifacts
 

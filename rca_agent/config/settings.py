@@ -1,5 +1,8 @@
+import logging
 import os
 import sys
+
+logger = logging.getLogger(__name__)
 
 # Package root directory (two levels up from rca_agent/config/settings.py)
 _PACKAGE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -54,7 +57,7 @@ class Settings:
 
     def load_yaml(self):
         if not os.path.exists(self.config_path):
-            print(f"Warning: config.yaml not found at {self.config_path}. Using environment defaults.")
+            logger.warning("config.yaml not found; using environment defaults")
             return
 
         try:
@@ -63,10 +66,10 @@ class Settings:
                 self.config_data = yaml.safe_load(f) or {}
         except ImportError:
             # Simple fallback if PyYAML is not installed yet
-            print("Warning: PyYAML not installed. Parsing config.yaml using basic parser.")
+            logger.warning("PyYAML not installed; parsing config.yaml using basic parser")
             self._parse_yaml_fallback()
-        except Exception as e:
-            print(f"Error loading config.yaml: {e}")
+        except Exception:
+            logger.warning("Error loading config.yaml; using available settings")
 
     def _parse_yaml_fallback(self):
         # Extremely basic YAML parser to handle simple config.yaml structures without dependencies

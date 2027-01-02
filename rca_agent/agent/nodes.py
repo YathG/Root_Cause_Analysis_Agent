@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import logging
 import traceback
 from datetime import datetime, timezone
 from openai import OpenAI
@@ -8,6 +9,8 @@ from openai import OpenAI
 from rca_agent.adapters import get_adapter
 from rca_agent.config import settings
 from rca_agent.observability.store import InMemoryTelemetryStore, _matches_run_id
+
+logger = logging.getLogger(__name__)
 
 # Helper: Parse legacy space-separated or ISO-8601 timestamps into a comparable UTC float
 def _timestamp_sort_key(ts) -> float:
@@ -375,7 +378,7 @@ def _call_llm(
     system_prompt: str | None = None,
 ) -> tuple[str, str]:
     if settings.llm_mock_mode:
-        print(f"[Agent LLM] MOCK MODE active for role='{role}'")
+        logger.info("Mock LLM mode active for role %s", role)
         return json.dumps(_build_mock_response(role, context or {}), indent=2), "mock"
 
     messages = []
@@ -446,7 +449,7 @@ def _discover_upstream(state: dict) -> tuple:
 # ============================================================
 
 def find_incident(state: dict) -> dict:
-    print("[Agent Node] Finding latest incident...")
+    logger.info("Finding latest incident")
     telemetry_events = state.get("telemetry_events")
     run_id = state.get("run_id")
     provided_incident = state.get("incident")
@@ -478,7 +481,7 @@ def find_incident(state: dict) -> dict:
             incident = anomaly
             incident_type = "anomaly"
         else:
-            print("[Agent Node] No failures or anomalies found in telemetry logs.")
+            logger.info("No failures or anomalies found in telemetry logs")
             return {
                 "incident": {},
                 "incident_type": "none",
@@ -510,8 +513,7 @@ def find_incident(state: dict) -> dict:
         run_id=run_id,
     )
     
-    print(f"[Agent Node] Incident detected: Type={incident_type}, StageRunID={stage_run_id}")
-    print(f"[Agent Node] Lineage found: {lineage}")
+    logger.info("Incident detected: type=%s; lineage available=%s", incident_type, bool(lineage))
 
     start_key = _lineage_node_key(lineage, fallback_stage_run_id=stage_run_id)
     return {
@@ -529,7 +531,7 @@ def investigate(state: dict) -> dict:
     current_lineage = state.get("current_lineage") or {}
     incident = state.get("incident") or {}
     artifact_id = current_lineage.get("artifact_id") or incident.get("artifact_id")
-    print(f"[Agent Node] Investigating Stage Run ID: {stage_run_id}...")
+    logger.info("Investigating incident stage")
     
     context = get_stage_context(
         stage_run_id,
@@ -616,7 +618,7 @@ def investigate(state: dict) -> dict:
         },
         system_prompt=system_prompt,
     )
-    print(f"[Agent Node] Investigator response:\n{text}")
+    logger.info("Investigator response received")
 
     # Parse JSON safely and never allow continuing when no upstream stages remain
     # or once the Detective hits its max step budget (prevents runaway API calls)
@@ -626,17 +628,16 @@ def investigate(state: dict) -> dict:
     hit_step_cap = len(evidence) >= max_detective_steps
     continue_search = has_upstream and llm_wants_continue and not hit_step_cap
 
-    print(
-        f"[Agent Node] Detective decision: parsed_status={root_cause_report.get('status')}, "
-        f"llm_wants_continue={llm_wants_continue}, has_upstream={has_upstream}, "
-        f"step={len(evidence)}/{max_detective_steps} -> continue_search={continue_search}"
+    logger.info(
+        "Detective decision: wants_continue=%s, has_upstream=%s, step=%s/%s, continue_search=%s",
+        llm_wants_continue, has_upstream, len(evidence), max_detective_steps, continue_search,
     )
 
     if not continue_search:
         if hit_step_cap and llm_wants_continue and has_upstream:
-            print("[Agent Node] Max Detective steps reached; handing off to Remediation.")
+            logger.info("Max Detective steps reached; handing off to Remediation")
         elif llm_wants_continue and not has_upstream:
-            print("[Agent Node] No upstream stages remain; handing off to Remediation.")
+            logger.info("No upstream stages remain; handing off to Remediation")
         if root_cause_report:
             root_cause_report["status"] = "resolved"
 
@@ -651,15 +652,15 @@ def investigate(state: dict) -> dict:
     }
 
 def move_upstream(state: dict) -> dict:
-    print("[Agent Node] Decision: Moving Upstream...")
+    logger.info("Moving upstream")
     queue = list(state.get("lineage_queue") or [])
 
     if not queue:
-        print("[Agent Node] Lineage queue empty. Ending upstream search.")
+        logger.info("Lineage queue empty; ending upstream search")
         return {"continue_search": False}
 
     next_lineage = queue.pop(0)
-    print(f"[Agent Node] Upstream stage found: StageRunID={next_lineage['stage_run_id']}")
+    logger.info("Upstream stage found")
 
     return {
         "current_stage_run_id": next_lineage["stage_run_id"],
@@ -762,7 +763,7 @@ def _ground_evidence(state: dict, source_code: str | None = None) -> dict:
 
 def propose_fix(state: dict) -> dict:
     """Agent 2 (Remediation): Reads the real failing code and proposes a concrete fix."""
-    print("[Agent Node] Agent 2 (Remediation): Proposing fix...")
+    logger.info("Remediation: proposing fix")
     rc = state.get("root_cause_report") or {}
     origin = rc.get("origin") or {}
     evidence = state.get("evidence") or []
@@ -844,7 +845,7 @@ def propose_fix(state: dict) -> dict:
         },
         system_prompt=system_prompt,
     )
-    print(f"[Agent Node] Remediation response:\n{text}")
+    logger.info("Remediation response received")
     parsed = _parse_llm_json(text)
     if source_file and not parsed.get("file_path"):
         parsed["file_path"] = source_file
@@ -856,7 +857,7 @@ def propose_fix(state: dict) -> dict:
 
 def verify(state: dict) -> dict:
     """Agent 3 (Verifier): Runs deterministic grounding + blast radius + LLM critique gate."""
-    print("[Agent Node] Agent 3 (Verifier): Verifying diagnosis and fix...")
+    logger.info("Verifier: verifying diagnosis and fix")
     rc = state.get("root_cause_report") or {}
     origin = rc.get("origin") or {}
     fix = state.get("fix_proposal") or {}
@@ -918,7 +919,7 @@ def verify(state: dict) -> dict:
         },
         system_prompt=system_prompt,
     )
-    print(f"[Agent Node] Verifier response:\n{text}")
+    logger.info("Verifier response received")
     verification = _parse_llm_json(text)
 
     # Hard deterministic policy overrides (never rely solely on the LLM)

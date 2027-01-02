@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import os
 import urllib.error
 import urllib.parse
@@ -8,6 +9,8 @@ import uuid
 
 from rca_agent.adapters.base import BasePlatformAdapter
 from rca_agent.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class DatabricksAdapter(BasePlatformAdapter):
@@ -70,8 +73,8 @@ class DatabricksAdapter(BasePlatformAdapter):
             try:
                 with open(full_path, "r", encoding="utf-8") as fh:
                     artifacts.append(json.load(fh))
-            except Exception as exc:
-                print(f"[DatabricksAdapter] Error loading {file_name}: {exc}")
+            except Exception:
+                logger.warning("Error loading Databricks telemetry file")
         return artifacts
 
     def _load_from_volume(self, folder_path: str) -> list[dict]:
@@ -88,8 +91,8 @@ class DatabricksAdapter(BasePlatformAdapter):
                 encoded_file = urllib.parse.quote(path, safe="/")
                 raw = self._api_request("GET", f"/api/2.0/fs/files{encoded_file}", raw_response=True)
                 artifacts.append(json.loads(raw))
-            except Exception as exc:
-                print(f"[DatabricksAdapter] Error downloading {path}: {exc}")
+            except Exception:
+                logger.warning("Error downloading Databricks telemetry file")
 
         return artifacts
 
@@ -110,8 +113,8 @@ class DatabricksAdapter(BasePlatformAdapter):
                 )
                 content = base64.b64decode(exported.get("content", "")).decode("utf-8")
                 artifacts.append(json.loads(content))
-            except Exception as exc:
-                print(f"[DatabricksAdapter] Error exporting {path}: {exc}")
+            except Exception:
+                logger.warning("Error exporting Databricks telemetry file")
 
         return artifacts
 
@@ -141,8 +144,8 @@ class DatabricksAdapter(BasePlatformAdapter):
             try:
                 with open(source_file, "r", encoding="utf-8") as fh:
                     return self.format_numbered_code(fh.read())
-            except Exception as exc:
-                print(f"[DatabricksAdapter] Error reading local source {source_file}: {exc}")
+            except Exception:
+                logger.warning("Error reading local Databricks source file")
 
         # 2. Remote fallback via Databricks Workspace Export API
         if source_file and source_file.startswith("/Workspace/"):
@@ -154,8 +157,8 @@ class DatabricksAdapter(BasePlatformAdapter):
                 )
                 code = base64.b64decode(exported.get("content", "")).decode("utf-8")
                 return self.format_numbered_code(code)
-            except Exception as exc:
-                print(f"[DatabricksAdapter] Error exporting source {source_file}: {exc}")
+            except Exception:
+                logger.warning("Error exporting Databricks source file")
 
         return None
 

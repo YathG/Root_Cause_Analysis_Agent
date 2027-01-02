@@ -15,7 +15,22 @@ Expected incoming `msg` keys (all optional, matching SQL Query node conventions)
 """
 
 import json
+import logging
+import sys
 from typing import Any
+
+
+def _configure_bridge_logging() -> None:
+    """Keep RCA diagnostics off the Python Agent bridge's stdout stream."""
+    package_logger = logging.getLogger("rca_agent")
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    package_logger.handlers = [handler]
+    package_logger.setLevel(logging.WARNING)
+    package_logger.propagate = False
+
+
+_configure_bridge_logging()
 
 from rca_agent.agent.graph import graph
 

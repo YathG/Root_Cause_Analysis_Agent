@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import types
@@ -28,6 +29,58 @@ def test_observability_telemetry_import_does_not_load_pyspark():
         check=True,
     )
     assert "pyspark_loaded=False" in proc.stdout
+
+
+def test_axet_entrypoint_keeps_diagnostics_off_stdout(tmp_path):
+    logs = tmp_path / "logs" / "execution"
+    logs.mkdir(parents=True)
+    (logs / "invalid.json").write_text("{invalid", encoding="utf-8")
+
+    code = """
+import json
+import logging
+import sys
+
+logging.basicConfig(stream=sys.stdout, level=logging.INFO)
+import axet_entrypoint
+from rca_agent.observability.store import LocalJsonTelemetryStore
+
+LocalJsonTelemetryStore(base_path=sys.argv[1]).get_events("execution")
+msg = {
+    "run_id": "test-run-001",
+    "payload": [
+        {"run_id": "test-run-001", "event_type": "anomaly",
+         "stage_run_id": "stage-001", "artifact_id": "artifact-001",
+         "timestamp": "2027-01-01T12:00:00Z", "pipeline_name": "silver_customers_pipeline",
+         "stage_name": "silver", "anomaly_type": "EMPTY_DATASET", "details": {}},
+        {"run_id": "test-run-001", "event_type": "lineage",
+         "stage_run_id": "stage-001", "artifact_id": "artifact-001",
+         "upstream_tables": ["bronze.brz_customers"], "downstream_table": "silver.slv_customers"},
+    ],
+}
+result = axet_entrypoint.handle_message(msg, node_id="test-node")
+healthy = axet_entrypoint.handle_message({"payload": []})
+invalid = axet_entrypoint.handle_message("not-json")
+print(json.dumps({"result": result, "healthy": healthy, "invalid": invalid}))
+"""
+    env = os.environ.copy()
+    env.update({"RCA_MOCK_MODE": "true", "RCA_ENVIRONMENT": "local"})
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    output = json.loads(proc.stdout)
+    result = output["result"]
+    assert result["node_id"] == "test-node"
+    assert result["rca_result"]["run_id"] == "test-run-001"
+    assert result["rca_result"]["llm_mode"] == "mock"
+    assert result["rca_result"]["status"] == "resolved"
+    assert output["healthy"]["rca_result"]["status"] == "no_incident"
+    assert output["invalid"]["rca_result"]["status"] == "error"
+    assert "Error loading local telemetry file" in proc.stderr
 
 
 def test_settings_cwd_independent_and_env_overrides(monkeypatch, tmp_path):
@@ -245,4 +298,3 @@ def test_explicit_incident_in_state_is_honored(monkeypatch):
     assert res["incident_type"] == "failure"
     assert res["incident"]["pipeline_name"] == "silver_customers_pipeline"
     assert res["root_cause_report"]["status"] == "resolved"
-

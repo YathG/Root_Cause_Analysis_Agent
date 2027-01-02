@@ -1,8 +1,11 @@
+import logging
 import os
 import uuid
 
 from rca_agent.adapters.base import BasePlatformAdapter
 from rca_agent.observability.store import LocalJsonTelemetryStore
+
+logger = logging.getLogger(__name__)
 
 
 class LocalAdapter(BasePlatformAdapter):
@@ -48,8 +51,8 @@ class LocalAdapter(BasePlatformAdapter):
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 return self.format_numbered_code(fh.read())
-        except Exception as exc:
-            print(f"[LocalAdapter] Error reading source file {path}: {exc}")
+        except Exception:
+            logger.warning("Error reading local source file")
             return None
 
     def trigger_pipeline(
