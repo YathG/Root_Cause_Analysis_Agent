@@ -1,6 +1,6 @@
 # Root Cause Analysis (RCA) AI Agent and Data Pipeline Project
 
-This repository contains a production-grade, modular implementation of a Root Cause Analysis (RCA) AI Agent that works in tandem with PySpark Medallion pipelines. This codebase works as a standard Python package (`rca_agent`) that runs both **locally** and on a **Databricks cluster**. The AI agent is built using Langgraph framework.
+This repository contains a prototype Root Cause Analysis (RCA) AI Agent that works with PySpark medallion pipelines. The codebase uses a standard Python package (`rca_agent`) with local and Databricks adapters. The AI agent is built using LangGraph.
 
 ---
 
@@ -65,10 +65,25 @@ Copy `.env.example` to `.env`:
 ```bash
 cp .env.example .env
 ```
-Open `.env` and fill in your OpenRouter API key:
-```env
-OPENROUTER_API_KEY=your_actual_api_key_here
+Choose the LLM mode appropriate to your environment:
+
+- **Mock:** Set `RCA_MOCK_MODE=true` for deterministic offline responses.
+- **aXet.flows live:** Enable aXet LLM on the Python Agent node, select the approved project and model, and set `RCA_MOCK_MODE=false` and `RCA_LLM_PROVIDER=axet`. The aXet runtime must provide `axet_enabler`. The node's model selection is used; `RCA_LLM_MODEL` does not override it.
+- **OpenRouter live (only where explicitly approved):** Set `RCA_MOCK_MODE=false`, `RCA_LLM_PROVIDER=openrouter`, and `OPENROUTER_API_KEY` using your approved secret-management process. Existing OpenRouter users must now explicitly select this provider. Hackathon participants should follow their platform's approved integration policy.
+
+The default live provider is `axet`; no automatic provider or mock fallback occurs if a live call fails. Never commit credentials or put them in flow messages.
+
+### aXet.flows live integration check
+
+Set the Python Agent entrypoint to `axet_entrypoint.py`, select aXet LLM in the node, and configure its environment variables:
+
+```json
+{"RCA_MOCK_MODE":"false","RCA_LLM_PROVIDER":"axet","RCA_ENVIRONMENT":"local"}
 ```
+
+Deploy the current Git revision and test with **synthetic, non-sensitive telemetry**. In the observed Python Agent runtime, inspect `msg.payload.rca_result`: `llm_mode: "live"` indicates the handler completed using a live provider; `status: "error"` indicates a failure. Confirm actual model usage and auditing with platform records. The flow may make multiple sequential model calls, so its timeout must cover the complete investigation.
+
+The agent sends incident telemetry and, when available, source code to the selected LLM. Confirm that the data and runtime comply with platform policy before using real incidents. Verification and status handling remain prototype functionality; human review is required.
 
 ### 3. Profile Setup (`config.yaml`)
 Review `config.yaml`.

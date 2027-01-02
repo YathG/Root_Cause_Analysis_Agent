@@ -183,6 +183,11 @@ class Settings:
         return llm_cfg.get("base_url", "https://openrouter.ai/api/v1")
 
     @property
+    def llm_provider(self) -> str:
+        """Select the live LLM provider; never infer it from credentials."""
+        return os.environ.get("RCA_LLM_PROVIDER", "axet").strip().lower()
+
+    @property
     def llm_model(self) -> str:
         env_val = os.environ.get("RCA_LLM_MODEL")
         if env_val:

@@ -4,6 +4,8 @@ import subprocess
 import sys
 import types
 
+import pytest
+
 import axet_entrypoint
 from rca_agent.agent import nodes
 from rca_agent.agent.graph import build_graph
@@ -181,6 +183,7 @@ def test_stage_context_scopes_by_artifact_id_for_shared_stage_run():
 
 def test_call_llm_respects_reasoning_flag(monkeypatch):
     monkeypatch.setenv("RCA_MOCK_MODE", "false")
+    monkeypatch.setenv("RCA_LLM_PROVIDER", "openrouter")
     calls = []
 
     class FakeCompletions:
@@ -203,6 +206,70 @@ def test_call_llm_respects_reasoning_flag(monkeypatch):
     monkeypatch.setenv("RCA_LLM_REASONING", "true")
     nodes._call_llm("hello", role="detective")
     assert calls[-1]["extra_body"] == {"reasoning": {"enabled": True}}
+
+
+def test_axet_llm_uses_flow_model_and_messages(monkeypatch):
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    monkeypatch.setenv("RCA_MOCK_MODE", "false")
+    monkeypatch.setenv("RCA_LLM_PROVIDER", "axet")
+    monkeypatch.setenv("RCA_LLM_MODEL", "must-not-override-flow-model")
+    calls = []
+
+    class FakeLLM:
+        def invoke(self, messages):
+            calls.append(messages)
+            return types.SimpleNamespace(content=[{"text": '{"status":'}, {"text": '"resolved"}'}])
+
+    def fake_get_llm(**kwargs):
+        assert kwargs == {"temperature": 0}
+        return FakeLLM()
+
+    monkeypatch.setitem(sys.modules, "axet_enabler", types.SimpleNamespace(get_llm=fake_get_llm))
+    monkeypatch.setattr(nodes, "_get_client", lambda: pytest.fail("Unexpected OpenRouter call"))
+
+    text, mode = nodes._call_llm("user request", role="detective", system_prompt="system rules")
+    assert (text, mode) == ('{"status":"resolved"}', "live")
+    assert isinstance(calls[0][0], SystemMessage)
+    assert calls[0][0].content == "system rules"
+    assert isinstance(calls[0][1], HumanMessage)
+    assert calls[0][1].content == "user request"
+
+
+def test_axet_llm_failures_do_not_fallback(monkeypatch):
+    monkeypatch.setenv("RCA_MOCK_MODE", "false")
+    monkeypatch.setenv("RCA_LLM_PROVIDER", "axet")
+    monkeypatch.setattr(nodes, "_get_client", lambda: pytest.fail("Unexpected OpenRouter call"))
+    monkeypatch.setitem(sys.modules, "axet_enabler", None)
+    with pytest.raises(RuntimeError, match="aXet LLM integration is unavailable"):
+        nodes._call_llm("request", role="detective")
+
+    def fail_request(**kwargs):
+        raise RuntimeError("sensitive provider detail")
+
+    monkeypatch.setitem(sys.modules, "axet_enabler", types.SimpleNamespace(get_llm=fail_request))
+    with pytest.raises(RuntimeError, match="aXet LLM request failed") as error:
+        nodes._call_llm("request", role="detective")
+    assert "sensitive provider detail" not in str(error.value)
+
+    fake = types.SimpleNamespace(get_llm=lambda **kwargs: types.SimpleNamespace(
+        invoke=lambda messages: types.SimpleNamespace(content=[])
+    ))
+    monkeypatch.setitem(sys.modules, "axet_enabler", fake)
+    with pytest.raises(RuntimeError, match="empty or unsupported response"):
+        nodes._call_llm("request", role="detective")
+
+
+def test_mock_and_unknown_provider_do_not_call_live_llm(monkeypatch):
+    monkeypatch.setenv("RCA_LLM_PROVIDER", "invalid")
+    monkeypatch.setattr(nodes, "_get_client", lambda: pytest.fail("Unexpected OpenRouter call"))
+    monkeypatch.setenv("RCA_MOCK_MODE", "true")
+    _, mode = nodes._call_llm("request", role="detective")
+    assert mode == "mock"
+
+    monkeypatch.setenv("RCA_MOCK_MODE", "false")
+    with pytest.raises(ValueError, match="Unsupported RCA_LLM_PROVIDER"):
+        nodes._call_llm("request", role="detective")
 
 
 def test_graph_returns_no_incident_cleanly_without_adapter_errors():

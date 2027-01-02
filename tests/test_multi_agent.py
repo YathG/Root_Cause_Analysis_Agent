@@ -275,6 +275,7 @@ def test_full_three_agent_graph_mock_mode(monkeypatch):
 
 def test_call_llm_uses_system_and_user_messages(monkeypatch):
     monkeypatch.setenv("RCA_MOCK_MODE", "false")
+    monkeypatch.setenv("RCA_LLM_PROVIDER", "openrouter")
     captured = []
 
     class FakeCompletions:

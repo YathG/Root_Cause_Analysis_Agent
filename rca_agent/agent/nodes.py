@@ -370,7 +370,29 @@ def _build_mock_response(role: str, context: dict) -> dict:
 
     return {"message": f"Mock response for role '{role}'."}
 
-# Helper: Unified LLM caller supporting both live OpenRouter and offline mock mode
+def _axet_response_text(response) -> str:
+    """Extract text from the response formats used by the aXet reference app."""
+    content = response if isinstance(response, str) else getattr(response, "content", None)
+    if isinstance(content, str):
+        text = content.strip()
+    elif isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(getattr(item, "text", None), str):
+                parts.append(item.text)
+        text = "".join(parts).strip()
+    else:
+        text = ""
+    if not text:
+        raise RuntimeError("aXet LLM returned an empty or unsupported response")
+    return text
+
+
+# Helper: Unified LLM caller supporting aXet, explicit OpenRouter, and mock mode
 def _call_llm(
     prompt: str,
     role: str,
@@ -380,6 +402,33 @@ def _call_llm(
     if settings.llm_mock_mode:
         logger.info("Mock LLM mode active for role %s", role)
         return json.dumps(_build_mock_response(role, context or {}), indent=2), "mock"
+
+    provider = settings.llm_provider
+    if provider == "axet":
+        try:
+            from axet_enabler import get_llm
+        except ImportError as exc:
+            raise RuntimeError(
+                "aXet LLM integration is unavailable. Enable aXet LLM on the Python Agent "
+                "and verify its approved runtime configuration."
+            ) from exc
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        messages = []
+        if system_prompt:
+            messages.append(SystemMessage(content=system_prompt))
+        messages.append(HumanMessage(content=prompt))
+        try:
+            response = get_llm(temperature=0).invoke(messages)
+        except Exception as exc:
+            raise RuntimeError(
+                "aXet LLM request failed. Check the approved aXet runtime configuration and logs."
+            ) from exc
+        return _axet_response_text(response), "live"
+
+    if provider != "openrouter":
+        raise ValueError("Unsupported RCA_LLM_PROVIDER; use 'axet' or 'openrouter'.")
 
     messages = []
     if system_prompt:
